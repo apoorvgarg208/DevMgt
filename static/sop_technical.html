@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SOP-QA-DEV-10: Standard Deviation Handling</title>
+    <link
+        href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&family=Inter:wght@400;600&display=swap"
+        rel="stylesheet">
+    <style>
+        :root {
+            --primary: #0f172a;
+            --accent: #2563eb;
+            --success: #10b981;
+            --bg: #f1f5f9;
+            --sidebar-bg: #0f172a;
+            --text-primary: #1e293b;
+            --text-secondary: #64748b;
+            --border: #e2e8f0;
+            --shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: var(--bg);
+            color: var(--text-primary);
+        }
+
+        /* Premium Layout Structure */
+        .wrapper {
+            display: grid;
+            grid-template-columns: 300px 1fr;
+            min-height: 100vh;
+        }
+
+        /* Technical Sidebar */
+        .sidebar {
+            background: var(--sidebar-bg);
+            color: #fff;
+            padding: 40px 30px;
+            display: flex;
+            flex-direction: column;
+            border-right: 1px solid rgba(255, 255, 255, 0.1);
+            position: sticky;
+            top: 0;
+            height: 100vh;
+        }
+
+        .logo-box {
+            margin-bottom: 50px;
+            text-align: left;
+        }
+
+        .logo-text {
+            font-family: 'Outfit', sans-serif;
+            font-weight: 700;
+            font-size: 1.5rem;
+            letter-spacing: -1px;
+            color: #fff;
+        }
+
+        .logo-sub {
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            color: var(--accent);
+            opacity: 0.8;
+        }
+
+        .nav-section {
+            margin-bottom: 40px;
+        }
+
+        .nav-label {
+            font-size: 0.7rem;
+            text-transform: uppercase;
+            letter-spacing: 1.5px;
+            color: var(--text-secondary);
+            margin-bottom: 15px;
+        }
+
+        .nav-item {
+            padding: 12px 0;
+            font-size: 0.9rem;
+            color: #cbd5e1;
+            cursor: pointer;
+            transition: 0.2s;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+        }
+
+        .nav-item:hover {
+            color: #fff;
+            transform: translateX(5px);
+        }
+
+        .nav-item.active {
+            color: var(--accent);
+            font-weight: 600;
+        }
+
+        /* Main Content with Paper Texture */
+        .main-content {
+            padding: 80px;
+            display: flex;
+            justify-content: center;
+            align-items: flex-start;
+            background: radial-gradient(circle at 10% 20%, rgba(241, 245, 249, 1) 0%, rgba(226, 232, 240, 1) 100%);
+        }
+
+        .document-page {
+            width: 100%;
+            max-width: 850px;
+            background: #fff;
+            padding: 100px 80px;
+            box-shadow: var(--shadow);
+            border: 1px solid var(--border);
+            position: relative;
+            background-image: linear-gradient(#f8fafc 1px, transparent 1px);
+            background-size: 100% 40px;
+        }
+
+        /* Controlled Watermark Overlay */
+        .document-page::before {
+            content: 'CONTROLLED DOCUMENT';
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%) rotate(-45deg);
+            font-size: 5rem;
+            color: rgba(220, 38, 38, 0.03);
+            font-weight: 900;
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        /* Header Style */
+        .doc-header {
+            border-bottom: 3px solid var(--primary);
+            padding-bottom: 30px;
+            margin-bottom: 40px;
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+        }
+
+        .doc-meta {
+            text-align: right;
+        }
+
+        .doc-meta p {
+            font-size: 0.75rem;
+            color: var(--text-secondary);
+            line-height: 1.8;
+        }
+
+        .doc-meta b {
+            color: var(--text-primary);
+        }
+
+        h1 {
+            font-family: 'Outfit', sans-serif;
+            font-size: 2.5rem;
+            color: var(--primary);
+            letter-spacing: -1px;
+            margin-bottom: 10px;
+            line-height: 1;
+        }
+
+        .version-pill {
+            display: inline-block;
+            background: var(--bg);
+            padding: 4px 12px;
+            border-radius: 99px;
+            font-size: 0.7rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            color: var(--accent);
+        }
+
+        /* Content Sections */
+        section {
+            margin-bottom: 50px;
+            position: relative;
+            z-index: 20;
+        }
+
+        h2 {
+            font-family: 'Outfit', sans-serif;
+            font-size: 1.25rem;
+            color: var(--primary);
+            margin-bottom: 20px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        h2::after {
+            content: '';
+            flex: 1;
+            height: 1px;
+            background: var(--border);
+        }
+
+        p {
+            font-size: 0.95rem;
+            line-height: 1.8;
+            color: #334155;
+            margin-bottom: 20px;
+            text-align: justify;
+        }
+
+        .procedure-list {
+            list-style: none;
+            counter-reset: proc;
+        }
+
+        .procedure-list li {
+            margin-bottom: 20px;
+            padding-left: 50px;
+            position: relative;
+        }
+
+        .procedure-list li::before {
+            counter-increment: proc;
+            content: counter(proc);
+            position: absolute;
+            left: 0;
+            top: 0;
+            width: 30px;
+            height: 30px;
+            background: var(--primary);
+            color: #fff;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.8rem;
+            font-weight: 600;
+        }
+
+        .highlight-box {
+            background: #f8fafc;
+            border-left: 4px solid var(--accent);
+            padding: 20px;
+            border-radius: 0 8px 8px 0;
+            margin: 30px 0;
+            font-size: 0.9rem;
+            color: #475569;
+        }
+
+        footer {
+            margin-top: 80px;
+            padding-top: 30px;
+            border-top: 1px dashed var(--border);
+            text-align: center;
+        }
+
+        .qr-placeholder {
+            width: 60px;
+            height: 60px;
+            background: #eee;
+            margin: 0 auto 10px;
+            border-radius: 4px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.5rem;
+            color: #999;
+        }
+
+        .footer-text {
+            font-size: 0.7rem;
+            color: var(--text-secondary);
+        }
+    </style>
+</head>
+
+<body>
+    <div class="wrapper">
+        <aside class="sidebar">
+            <div class="logo-box">
+                <div class="logo-text">QMS.OS</div>
+                <div class="logo-sub">Technical Repository</div>
+            </div>
+
+            <div class="nav-section">
+                <div class="nav-label">Document Structure</div>
+                <div class="nav-item active">1. Scope & Objective</div>
+                <div class="nav-item">2. Roles & Responsibility</div>
+                <div class="nav-item">3. Detection Protocols</div>
+                <div class="nav-item">4. Investigation Matrix</div>
+                <div class="nav-item">5. CAPA Workflow</div>
+                <div class="nav-item">6. Historical Reference</div>
+            </div>
+
+            <div class="nav-section" style="margin-top: auto;">
+                <div class="nav-label">Verification</div>
+                <div style="font-size: 0.75rem; color: #94a3b8; line-height: 1.6;">
+                    Digital Signature: <span style="color: var(--success);">QA-99-AF</span><br>
+                    Hash: 8f921d...3e1<br>
+                    Verified: 03-MAR-2026
+                </div>
+            </div>
+        </aside>
+
+        <main class="main-content">
+            <div class="document-page">
+                <header class="doc-header">
+                    <div>
+                        <div class="version-pill">Official Standard (v4.2.1)</div>
+                        <h1>Deviation Handling</h1>
+                        <p style="font-family: 'Outfit'; font-weight: 600; color: var(--accent); margin-top: 5px;">
+                            SOP-QA-DEV-10</p>
+                    </div>
+                    <div class="doc-meta">
+                        <p>ID: <b>PH-QA-2026-001</b></p>
+                        <p>Dpt: <b>Quality Assurance</b></p>
+                        <p>Site: <b>Site-Beta-Global</b></p>
+                        <p>Type: <b>Standard Operating Proc</b></p>
+                    </div>
+                </header>
+
+                <section>
+                    <h2>1.0 Objective</h2>
+                    <p>To establish a robust mechanism for the detection, reporting, and systematic investigation of
+                        deviations encountered during manufacturing and laboratory operations. This SOP ensures strict
+                        compliance with <b>cGMP</b> (Current Good Manufacturing Practices) standards.</p>
+                </section>
+
+                <section>
+                    <h2>2.0 Detection & Reporting</h2>
+                    <ul class="procedure-list">
+                        <li><b>Immediate Isolation:</b> Upon detection of an anomaly, the operator must immediately lock
+                            the affected batch records and tag the equipment as 'IN-INVESTIGATION'.</li>
+                        <li><b>Telemetry Verification:</b> Shift supervisor must verify primary sensor data against the
+                            last 24-hour baseline.</li>
+                        <li><b>Initial Impact Score:</b> Assign a preliminary risk score (1-10) using the integrated
+                            Deviation Severity Matrix.</li>
+                    </ul>
+                </section>
+
+                <div class="highlight-box">
+                    <b>Note on AI Integration:</b> When using the Agentic AI platform, preliminary root causes suggested
+                    by the model must be cross-verified by a Senior QA Specialist before final CAPA sign-off.
+                </div>
+
+                <section>
+                    <h2>3.0 Investigation Phase</h2>
+                    <p>Investigations must utilize the 5-Why Analysis or Fishbone (Ishikawa) diagram methods. Historical
+                        failure modes for the specific Equipment ID must be reviewed in the QMS.OS database to identify
+                        recurring trends or sensor drift issues.</p>
+                </section>
+
+                <section>
+                    <h2>4.0 Compliance Standards</h2>
+                    <p>This document adheres to <b>FDA 21 CFR Part 11</b> (Electronic Records and Signatures) and <b>EMA
+                            Annex 11</b> guidelines. Any modifications to this digital SOP are logged in the transaction
+                        blockchain for audit transparency.</p>
+                </section>
+
+                <footer>
+                    <div class="qr-placeholder">E-SIGN QR</div>
+                    <p class="footer-text">ELECTRONICALLY CONTROLLED DOCUMENT - DO NOT DISTRIBUTE<br>
+                        © 2026 Global Pharma Systems. All rights reserved.</p>
+                </footer>
+            </div>
+        </main>
+    </div>
+</body>
+
+</html>
