@@ -2,10 +2,82 @@ import streamlit as st
 import time
 import os
 import base64
+import pandas as pd
+import numpy as np
 from docx import Document
 from docx.shared import Inches, Pt
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from datetime import datetime
+
+# -------------------------
+# Multi-Agent Framework Logic
+# -------------------------
+class AgenticOrchestrator:
+    @staticmethod
+    def add_thought(dev, agent, thought):
+        timestamp = datetime.now().strftime("%H:%M:%S")
+        if "AgentState" not in dev:
+            dev["AgentState"] = {
+                "TriageAgent": {"status": "Idle", "last_thought": ""},
+                "ResourceAgent": {"status": "Idle", "last_thought": ""},
+                "ScientificAgent": {"status": "Idle", "last_thought": ""},
+                "ComplianceAgent": {"status": "Idle", "last_thought": ""}
+            }
+        
+        st.session_state.agent_thoughts.append({
+            "agent": agent,
+            "thought": thought,
+            "time": timestamp,
+            "dev_id": dev.get("Deviation ID", "N/A")
+        })
+        
+        if agent in dev["AgentState"]:
+            dev["AgentState"][agent]["last_thought"] = thought
+            dev["AgentState"][agent]["status"] = "Active"
+
+    @staticmethod
+    def triage_deviation(dev):
+        AgenticOrchestrator.add_thought(dev, "TriageAgent", f"Analyzing telemetry for {dev['Batch ID']}...")
+        time.sleep(0.5)
+        severity = predict_severity(dev['Event'])
+        AgenticOrchestrator.add_thought(dev, "TriageAgent", f"Predicted Severity: {severity}. Flagging for QA review.")
+        dev['Severity'] = severity
+        return severity
+
+    @staticmethod
+    def suggest_assignment(dev):
+        AgenticOrchestrator.add_thought(dev, "ResourceAgent", "Cross-referencing lab bandwidth and expertise...")
+        time.sleep(0.8)
+        # Find analyst with lowest bandwidth and relevant expertise
+        candidates = [a for a in st.session_state.analysts_availability if a["status"] == "Available"]
+        if not candidates:
+            return "Queue (All Analysts Busy)"
+        
+        # Simple scoring: lower bandwidth is better
+        suggestion = min(candidates, key=lambda x: x["bandwidth"])
+        AgenticOrchestrator.add_thought(dev, "ResourceAgent", f"Recommended: {suggestion['name']} ({suggestion['expertise']} specialist, {suggestion['bandwidth']}% load).")
+        dev['SuggestedAssignee'] = suggestion['name']
+        return suggestion['name']
+
+    @staticmethod
+    def analyze_scientific_evidence(dev):
+        AgenticOrchestrator.add_thought(dev, "ScientificAgent", f"Scrubbing telemetry and batch logs for {dev['Batch ID']}...")
+        time.sleep(1.2)
+        evidence = [
+            f"Detected 15% drop in actuator power 10s before {dev['Event']}.",
+            f"Historical correlation with SOP-MNT-505 drift detected.",
+            f"Batch {dev['Batch ID']} telemetry shows temperature oscillation within limit but trending high."
+        ]
+        dev["ScientificEvidence"] = evidence
+        AgenticOrchestrator.add_thought(dev, "ScientificAgent", f"Correlation index 0.92 found between power draw and {dev['Event']}.")
+        return evidence
+
+    @staticmethod
+    def validate_compliance(dev):
+        AgenticOrchestrator.add_thought(dev, "ComplianceAgent", "Validating deviation against SOP-QA-DEV-10 and site-specific protocols...")
+        time.sleep(1.0)
+        AgenticOrchestrator.add_thought(dev, "ComplianceAgent", "Verified against CFR Part 11 and site-specific Quality Manual Rev 4.0.")
+        dev["ComplianceValidation"] = True
 
 # -------------------------
 # Internal SOP Viewer Logic
@@ -154,9 +226,29 @@ def generate_deviation_docx(dev, doc_data):
     doc.add_paragraph(dev.get('ReportingData', {}).get('Impact', 'N/A'))
     
     doc.add_heading('5.0 Corrective & Preventive Actions (CAPA)', level=2)
-    doc.add_paragraph(doc_data.get('CAPAPlan', 'N/A'))
+    capa_text = doc_data.get('CAPAPlan')
+    if not capa_text:
+        capa_text = f"Corrective: {doc_data.get('Corrective', 'N/A')}\nPreventive: {doc_data.get('Preventive', 'N/A')}"
+    doc.add_paragraph(capa_text)
 
-    doc.add_heading('6.0 Batch Disposition', level=2)
+    doc.add_heading('6.0 Agent Insights & Analysis', level=2)
+    doc.add_paragraph(f"Triage Severity: {dev.get('Severity', 'N/A')}")
+    doc.add_paragraph(f"Assigned Expert: {dev.get('SuggestedAssignee', 'N/A')}")
+    
+    doc.add_heading('7.0 Scientific Evidence Logs', level=3)
+    for evid in dev.get("ScientificEvidence", []):
+        doc.add_paragraph(f"- {evid}", style='List Bullet')
+    
+    doc.add_heading('8.0 Regulatory & SOP Compliance', level=3)
+    if dev.get("AgentState", {}).get("ComplianceAgent", {}).get("last_thought"):
+        doc.add_paragraph(dev["AgentState"]["ComplianceAgent"]["last_thought"])
+
+    doc.add_heading('9.0 AI-Suggested Risk & Monitoring', level=2)
+    doc.add_paragraph(f"Risk Assessment: {doc_data.get('RiskAssessment', 'N/A')}")
+    doc.add_paragraph(f"Effectiveness Criteria: {doc_data.get('EffectivenessCriteria', 'N/A')}")
+    doc.add_paragraph(f"Monitoring Plan: {doc_data.get('MonitoringPlan', 'N/A')}")
+
+    doc.add_heading('10.0 Batch Disposition', level=2)
     doc.add_paragraph(f"Proposed Disposition: {doc_data.get('Disposition', 'Pending')}")
 
     # Path
@@ -180,8 +272,9 @@ FLOW_ORDER = [
     "QMS Analytics",
 ]
 
-def render_document_preview_html(dev, doc_data):
+def render_document_preview_html(dev, doc_data=None):
     """Generates high-fidelity HTML preview of the deviation record."""
+    if doc_data is None: doc_data = {}
     nature = dev.get("ReportingData", {}).get("Nature", "N/A")
     impact = dev.get("ReportingData", {}).get("Impact", "N/A")
     investigation = "N/A"
@@ -231,7 +324,29 @@ def render_document_preview_html(dev, doc_data):
 </div>
 <div style="margin-bottom: 20px;">
 <div style="font-weight: 700; color: #1e3a8a; border-left: 4px solid #3b82f6; padding-left: 10px; margin-bottom: 10px; background: #eff6ff; padding-top: 5px; padding-bottom: 5px;">4.0 CAPA PLAN</div>
-<div style="padding: 10px; border: 1px solid #f1f5f9; border-radius: 4px; background: #fefce8; border-color: #fef08a;">{doc_data.get('CAPAPlan', 'N/A')}</div>
+<div style="padding: 10px; border: 1px solid #f1f5f9; border-radius: 4px; background: #fefce8; border-color: #fef08a;">
+    <b>Corrective:</b> {doc_data.get('Corrective', 'N/A')}<br>
+    <b>Preventive:</b> {doc_data.get('Preventive', 'N/A')}
+</div>
+</div>
+<div style="margin-bottom: 20px;">
+<div style="font-weight: 700; color: #1e3a8a; border-left: 4px solid #3b82f6; padding-left: 10px; margin-bottom: 10px; background: #eff6ff; padding-top: 5px; padding-bottom: 5px;">5.0 AGENTIC INSIGHTS & AI ANALYSIS</div>
+<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; font-size: 0.85rem;">
+    <div style="padding: 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 4px;">
+        <b>Triage Severity:</b> {dev.get('Severity', 'N/A')}<br>
+        <b>Expert Assigned:</b> {dev.get('SuggestedAssignee', 'N/A')}
+    </div>
+    <div style="padding: 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 4px;">
+        <b>Risk Level:</b> {doc_data.get('RiskAssessment', 'Medium')}<br>
+        <b>SOP Reference:</b> SOP-QA-DEV-10
+    </div>
+</div>
+<div style="margin-top: 10px; padding: 10px; font-size: 0.85rem; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 4px;">
+    <b>Effectiveness Criteria:</b> {doc_data.get('EffectivenessCriteria', 'N/A')}
+</div>
+<div style="margin-top: 10px; padding: 10px; font-size: 0.85rem; background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 4px;">
+    <b>Monitoring Plan:</b> {doc_data.get('MonitoringPlan', 'N/A')}
+</div>
 </div>
 <div style="font-size: 0.75rem; color: #94a3b8; text-align: center; margin-top: 30px; border-top: 1px dashed #e2e8f0; padding-top: 10px;">
 Electronically generated by DevMgt Advanced Deviation Management. System Version: 3.0.0
@@ -288,6 +403,48 @@ def init_state():
     if "current_view_role" not in st.session_state:
         st.session_state.current_view_role = None
 
+    # Multi-Agent Hub State is now handled per-deviation in AgentState
+    
+    if "analysts_availability" not in st.session_state:
+        st.session_state.analysts_availability = [
+            {"name": "Analyst Sarah", "bandwidth": 20, "expertise": "Chromatography", "status": "Available"},
+            {"name": "Analyst David", "bandwidth": 85, "expertise": "Microbiology", "status": "Busy"},
+            {"name": "Analyst Elena", "bandwidth": 45, "expertise": "Buffer Prep", "status": "Available"},
+            {"name": "Analyst Marcus", "bandwidth": 10, "expertise": "pH/Potentiometry", "status": "Available"}
+        ]
+    
+    if "chat_history" not in st.session_state:
+        st.session_state.chat_history = {} # Keyed by Deviation ID
+        
+    # Pre-populate Historical Records from app_v1 patterns
+    if not st.session_state.acknowledged_deviations:
+        st.session_state.acknowledged_deviations = [
+            {
+                "Batch ID": "BATCH-2026-000",
+                "Deviation ID": "DEV-TEMP-000",
+                "Time": "04:30",
+                "Event": "Temperature Spike in Core Reactor",
+                "Operator": "OP-ADMIN",
+                "CPP": "Temperature: 39.2°C",
+                "Equipment": "BIO-STR-505",
+                "Deviation Type": "OOS DETECTED",
+                "Status": "Completed",
+                "Severity": "Critical",
+                "WorkflowStep": 5,
+                "LastDocPath": "investigationdocs/DevMgt_Record_DEV-TEMP-000_ARCHIVE.docx",
+                "InvestigationData": {
+                    "SelectedRootCause": "Cooling jacket valve malfunction",
+                    "Impact": "Cell viability risk documented and mitigated via bypass.",
+                    "ImmediateActions": "Engage secondary cooling, Isolate reactor",
+                    "CorrectiveAction": "Valve replaced and pressure tested.",
+                    "PreventiveAction": "Quarterly valve stress test added to PM log."
+                }
+            }
+        ]
+    
+    if "agent_thoughts" not in st.session_state:
+        st.session_state.agent_thoughts = [] # Global thought stream
+
     # NEW: Scenario tracking
     if "current_scenario" not in st.session_state:
         st.session_state.current_scenario = SCENARIOS[0]
@@ -303,6 +460,30 @@ def init_state():
 def badge(text: str, color: str = "#ddd"):
     """Small inline colored badge using markup (returns HTML)."""
     return f'<span style="background:{color};color:white;padding:4px 8px;border-radius:6px;font-size:12px;">{text}</span>'
+
+def render_agent_tiles(dev):
+    """Renders contextual agent status tiles for a specific deviation."""
+    if "AgentState" not in dev:
+        dev["AgentState"] = {
+            "TriageAgent": {"status": "Idle", "last_thought": ""},
+            "ResourceAgent": {"status": "Idle", "last_thought": ""},
+            "ScientificAgent": {"status": "Idle", "last_thought": ""},
+            "ComplianceAgent": {"status": "Idle", "last_thought": ""}
+        }
+    
+    cols = st.columns(4)
+    for i, (name, data) in enumerate(dev["AgentState"].items()):
+        with cols[i]:
+            status_color = "#10b981" if data["status"] == "Active" else "#94a3b8"
+            st.markdown(f"""
+                <div class='card' style='padding: 15px !important; margin-bottom: 20px; border-top: 3px solid {status_color} !important;'>
+                    <div style='display: flex; align-items: center; gap: 10px;'>
+                        <div style='width: 10px; height: 10px; border-radius: 50%; background: {status_color};'></div>
+                        <span style='font-weight: 700; font-size: 0.85rem;'>{name}</span>
+                    </div>
+                    <p style='font-size: 0.75rem; color: var(--text-muted); margin: 5px 0 0 0; min-height: 40px;'>{data['last_thought'] or 'Waiting for task...'}</p>
+                </div>
+            """, unsafe_allow_html=True)
 
 # -------------------------
 # Panel rendering functions (modular)
@@ -361,69 +542,54 @@ def mes_panel(visible: bool):
             """, unsafe_allow_html=True)
 
         st.markdown("---")
-        # Recent events table with additional pharmaceutical manufacturing details
-        st.markdown("**Recent Events (Audit Trail)**")
-        # Use persistent audit trail from session state
+        # Recent events table with premium styling
+        st.markdown("**Process Audit Trail (Real-time)**")
         events = st.session_state.audit_trail
 
-        # Header row - adjusted widths for 8 columns
-        # [Time, Event, Operator, CPP, Equipment, Status, Deviation, Action]
-        cols_spec = [0.8, 2.0, 1.2, 1.2, 1.5, 1.5, 1.0, 1.5]
-        hcols = st.columns(cols_spec)
-        headers = ["Time", "Event", "Operator", "CPP", "Equipment", "Status", "Deviation", "Action"]
-        for col, head in zip(hcols, headers):
-            col.markdown(f"**{head}**")
+        # Compact Header
+        h_cols = st.columns([0.8, 2.0, 1.2, 1.2, 1.5, 1.2, 1.0, 1.5])
+        headers = ["TIME", "EVENT", "OP", "CPP", "EQUIP", "STATUS", "DEV", "ACTION"]
+        for col, head in zip(h_cols, headers):
+            col.markdown(f"<p style='font-size: 0.65rem; color: var(--text-muted); font-weight: 800;'>{head}</p>", unsafe_allow_html=True)
 
-        # Render rows with action buttons
         for idx, ev in enumerate(events):
-            c = st.columns(cols_spec)
-            c[0].write(ev["time"])
-            c[1].write(ev["event"])
-            c[2].write(ev["operator"])
-            c[3].write(ev["cpp"])
-            c[4].write(ev["equipment"])
-            
-            # Status badge
-            stat_color = "#27AE60" # Green
-            if "OOS" in ev["status"] or "FAIL" in ev["status"]:
-                stat_color = "#EB5757" # Red
-            elif "PENDING" in ev["status"]:
-                stat_color = "#f2994a" # Orange
-            c[5].markdown(badge(ev["status"], stat_color), unsafe_allow_html=True)
-
-            if ev["deviation"]:
-                c[6].markdown(badge("YES", "#F2994A"), unsafe_allow_html=True)
+            with st.container():
+                c = st.columns([0.8, 2.0, 1.2, 1.2, 1.5, 1.2, 1.0, 1.5])
+                c[0].markdown(f"<span style='font-size: 0.75rem;'>{ev['time']}</span>", unsafe_allow_html=True)
+                c[1].markdown(f"<span style='font-size: 0.75rem; font-weight: 600;'>{ev['event']}</span>", unsafe_allow_html=True)
+                c[2].markdown(f"<span style='font-size: 0.75rem;'>{ev['operator']}</span>", unsafe_allow_html=True)
+                c[3].markdown(f"<span style='font-size: 0.75rem; font-family: monospace;'>{ev['cpp']}</span>", unsafe_allow_html=True)
+                c[4].markdown(f"<span style='font-size: 0.75rem;'>{ev['equipment']}</span>", unsafe_allow_html=True)
                 
-                # Check if already acknowledged
-                if ev.get("acknowledged"):
-                    c[7].button("Acknowledged", key=f"ack_done_{idx}", disabled=True)
+                stat_color = "#10b981" if "OK" in ev["status"] or "NORMAL" in ev["status"] else "#ef4444"
+                c[5].markdown(f"<div class='badge-premium' style='color: {stat_color}; border-color: {stat_color}33;'>{ev['status']}</div>", unsafe_allow_html=True)
+                
+                if ev["deviation"]:
+                    c[6].markdown("<div class='badge-premium' style='color: #f59e0b; border-color: #f59e0b33;'>YES</div>", unsafe_allow_html=True)
+                    if ev.get("acknowledged"):
+                        c[7].button("ACKNOWLEDGED", key=f"ack_done_{idx}", disabled=True, type="secondary")
+                    else:
+                        if c[7].button("ACKNOWLEDGE", key=f"ack_{idx}", type="primary"):
+                            ev["acknowledged"] = True
+                            dev_id = ev.get("deviation_id", scenario.get("deviation_id", "N/A"))
+                            st.session_state.acknowledged_deviations.append({
+                                "Batch ID": ev.get("batch_id", "N/A"),
+                                "Deviation ID": dev_id,
+                                "Time": ev["time"],
+                                "Event": ev["event"],
+                                "Operator": ev["operator"],
+                                "CPP": ev["cpp"],
+                                "Equipment": ev["equipment"],
+                                "Deviation Type": ev["status"],
+                                "Status": "To-do",
+                                "Severity": predict_severity(ev["event"]),
+                                "WorkflowStep": 2 
+                            })
+                            st.session_state.screen_override = "Deviation Management"
+                            st.rerun()
                 else:
-                    # Acknowledge button now redirects to Deviation Management screen
-                    if c[7].button("Acknowledge", key=f"ack_{idx}"):
-                        # Mark as acknowledged
-                        ev["acknowledged"] = True
-                        # Record the deviation details
-                        # Use the deviation_id from the event if it exists, otherwise fallback to current scenario
-                        dev_id = ev.get("deviation_id", scenario.get("deviation_id", "N/A"))
-                        st.session_state.acknowledged_deviations.append({
-                            "Batch ID": ev.get("batch_id", "N/A"),
-                            "Deviation ID": dev_id,
-                            "Time": ev["time"],
-                            "Event": ev["event"],
-                            "Operator": ev["operator"],
-                            "CPP": ev["cpp"],
-                            "Equipment": ev["equipment"],
-                            "Deviation Type": ev["status"], # Captures "OOS DETECTED" or similar
-                            "Status": "To-do",
-                            "Severity": predict_severity(ev["event"]),
-                            "WorkflowStep": 2 
-                        })
-                        st.session_state.screen_override = "Deviation Management"
-                        st.rerun()
-            else:
-                c[6].write("")
-                c[7].write("-")
-
+                    c[6].write("")
+                    c[7].write("-")
         st.markdown('</div>', unsafe_allow_html=True)
 
 
@@ -443,129 +609,120 @@ def lims_panel(visible: bool):
     })
 
     with st.expander("LIMS — Laboratory Information Management System 🔬", expanded=visible):
-        st.markdown('<div class="lims-card">', unsafe_allow_html=True)
         st.markdown(f"""
-            <div style='display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 25px;'>
-                <div>
-                    <h3 style='margin: 0; font-size: 1.5rem;'>Analysis Report</h3>
-                    <p style='color: var(--text-muted); font-size: 0.9rem;'>Analytical verification of critical process parameters</p>
+            <div class='card' style='background: rgba(255, 255, 255, 0.02);'>
+                <div style='display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 25px;'>
+                    <div>
+                        <h3 style='margin: 0; font-size: 1.5rem; background: none; -webkit-text-fill-color: #fff;'>Analysis Report</h3>
+                        <p style='color: var(--text-muted); font-size: 0.85rem;'>Analytical verification of critical process parameters</p>
+                    </div>
+                    <div class='badge-premium' style='background: rgba(239, 68, 68, 0.1); color: #ef4444; border-color: rgba(239, 68, 68, 0.2);'>
+                        ● OOS DETECTED
+                    </div>
                 </div>
-                <div class='premium-badge' style='background: #fee2e2; color: #991b1b; padding: 8px 16px; font-size: 0.85rem;'>
-                    <span style='animation: pulse 2s infinite;'>⚠️</span> OOS DETECTED
+
+                <div style='display: grid; grid-template-columns: 1fr 1fr; gap: 30px; background: rgba(255, 255, 255, 0.03); padding: 20px; border-radius: 12px; border: 1px solid var(--glass-border);'>
+                    <div>
+                        <p style='font-size: 0.65rem; color: var(--text-muted); font-weight: 800; text-transform: uppercase;'>Parameter</p>
+                        <p style='font-weight: 700; color: #f8fafc; font-size: 1.1rem; margin: 5px 0;'>{scenario['type']}</p>
+                    </div>
+                    <div>
+                        <p style='font-size: 0.65rem; color: var(--text-muted); font-weight: 800; text-transform: uppercase;'>Observed Value</p>
+                        <p style='font-weight: 900; color: #ef4444; font-size: 1.3rem; margin: 5px 0;'>{result['Observed']}</p>
+                    </div>
+                    <div>
+                        <p style='font-size: 0.65rem; color: var(--text-muted); font-weight: 800; text-transform: uppercase;'>Specification</p>
+                        <p style='font-weight: 700; color: #94a3b8; font-size: 0.9rem; margin: 5px 0;'>{result['Specification']}</p>
+                    </div>
+                    <div>
+                        <p style='font-size: 0.65rem; color: var(--text-muted); font-weight: 800; text-transform: uppercase;'>Instrument</p>
+                        <p style='font-weight: 700; color: #94a3b8; font-size: 0.9rem; margin: 5px 0;'>{scenario['instrument']}</p>
+                    </div>
                 </div>
             </div>
         """, unsafe_allow_html=True)
-
-        col1, col2 = st.columns([2, 1])
-        with col1:
-            st.markdown(f"""
-                <div style='background: #f8fafc; border-radius: 12px; padding: 24px; border: 1px solid #e2e8f0;'>
-                    <div style='display: grid; grid-template-columns: 1fr 1fr; gap: 20px;'>
-                        <div>
-                            <p style='color: var(--text-muted); font-size: 0.75rem; margin-bottom: 4px;'>PARAMETER</p>
-                            <p style='font-weight: 700; color: #1e293b; font-size: 1.1rem;'>{scenario['type']}</p>
-                        </div>
-                        <div>
-                            <p style='color: var(--text-muted); font-size: 0.75rem; margin-bottom: 4px;'>OBSERVED VALUE</p>
-                            <p style='font-weight: 800; color: #ef4444; font-size: 1.2rem;'>{result['Observed']}</p>
-                        </div>
-                        <div>
-                            <p style='color: var(--text-muted); font-size: 0.75rem; margin-bottom: 4px;'>SPECIFICATION</p>
-                            <p style='font-weight: 600; color: #475569;'>{result['Specification']}</p>
-                        </div>
-                        <div>
-                            <p style='color: var(--text-muted); font-size: 0.75rem; margin-bottom: 4px;'>INSTRUMENT</p>
-                            <p style='font-weight: 600; color: #475569;'>{scenario['instrument']}</p>
-                        </div>
-                    </div>
-                </div>
-            """, unsafe_allow_html=True)
-
-            # Detailed Sample Metadata
-            sample = st.session_state.get("lims_sample")
-            if sample:
-                st.markdown("<br>", unsafe_allow_html=True)
-                m1, m2, m3 = st.columns(3)
-                with m1: st.write("**Batch ID:**", sample.get("Batch ID"))
-                with m2: st.write("**Location:**", sample.get("Equipment ID"))
-                with m3: st.write("**Point:**", sample.get("Sample Point"))
-        with col2:
-            st.markdown("<h4 style='margin-top:0;'>Lab Metadata</h4>", unsafe_allow_html=True)
-            st.write("**Operator:**", scenario.get("operator_lims"))
-            st.write("**Method:**", "USP <791>")
-            st.progress(1.0)
-            st.caption("Verification scan complete.")
-        st.markdown('</div>', unsafe_allow_html=True)
+        
+        # Sample Metadata in columns
+        sample = st.session_state.get("lims_sample")
+        if sample:
+            st.markdown("<br>", unsafe_allow_html=True)
+            m1, m2, m3 = st.columns(3)
+            with m1: st.write("**Batch ID:**", sample.get("Batch ID"))
+            with m2: st.write("**Location:**", sample.get("Equipment ID"))
+            with m3: st.write("**Point:**", sample.get("Sample Point"))
 
 
 def detection_panel(visible: bool):
     """Render Deviation Detection panel (kept small and clear)."""
     scenario = st.session_state.current_scenario
     with st.expander("Deviation Detection 🚩", expanded=visible):
-        st.markdown('<div class="card">', unsafe_allow_html=True)
-        st.subheader("Automated Detection")
-        st.markdown(badge("Deviation Flag: Raised", "#F2994A"), unsafe_allow_html=True)
-        st.write("Trigger: OOS result")
-        st.write("Sample Point:", scenario["detection_point"])
-        if visible:
-            st.warning(f"Automated system raised a deviation based on {scenario['type']} OOS result.")
-        st.markdown('</div>', unsafe_allow_html=True)
+        st.markdown(f"""
+            <div class='card' style='background: rgba(245, 158, 11, 0.05); border-left: 4px solid #f59e0b;'>
+                <p style='font-size: 0.7rem; color: #f59e0b; font-weight: 800; text-transform: uppercase;'>Automated System Flag</p>
+                <h3 style='margin: 10px 0; background: none; -webkit-text-fill-color: #fff;'>OOS Result Detected</h3>
+                <div class='badge-premium' style='background: rgba(245, 158, 11, 0.1); color: #f59e0b;'>DEVIATION RAISED</div>
+                <p style='font-size: 0.85rem; color: #94a3b8; margin-top: 15px;'>
+                    <b>TRIGGER:</b> Critical parameter drift at <b>{scenario['detection_point']}</b>
+                </p>
+            </div>
+        """, unsafe_allow_html=True)
 
 
 def operator_assessment_panel(visible: bool):
     """Render Operator Assessment panel (confirms severity and operator notes)."""
     scenario = st.session_state.current_scenario
     with st.expander("Operator Assessment 👩‍🔬", expanded=visible):
-        st.markdown('<div class="card">', unsafe_allow_html=True)
-        st.subheader("Operator / Shift Assessment")
-        st.markdown(badge(scenario["severity"], "#B00020"), unsafe_allow_html=True)
-        st.write("Deviation Description:", f"{scenario['type']} outside specification") 
-        st.write("Equipment:", scenario["equipment_id"]) 
-        if visible:
-            st.error(f"Operator confirms {scenario['severity']} deviation. Batch may be impacted.")
-        st.markdown('</div>', unsafe_allow_html=True)
+        st.markdown(f"""
+            <div class='card' style='background: rgba(239, 68, 68, 0.05); border-left: 4px solid #ef4444;'>
+                <p style='font-size: 0.7rem; color: #ef4444; font-weight: 800; text-transform: uppercase;'>Shift Verification</p>
+                <h3 style='margin: 10px 0; background: none; -webkit-text-fill-color: #fff;'>{scenario['severity'].upper()} IMPACT</h3>
+                <div class='badge-premium' style='background: rgba(239, 68, 68, 0.1); color: #ef4444;'>VERIFIED BY OPERATOR</div>
+                <p style='font-size: 0.85rem; color: #94a3b8; margin-top: 15px;'>
+                    <b>ASSESSMENT:</b> {scenario['type']} outside specification on equipment <b>{scenario['equipment_id']}</b>.
+                </p>
+            </div>
+        """, unsafe_allow_html=True)
 
 
 def root_cause_panel(visible: bool):
     """Render Root Cause & Impact panel with findings and immediate actions."""
     scenario = st.session_state.current_scenario
     with st.expander("Root Cause & Impact Analysis 🧾", expanded=visible):
-        st.markdown('<div class="card">', unsafe_allow_html=True)
-        st.subheader("Investigation Findings")
-        st.write("Root Cause:", scenario["root_cause"]) 
-        st.write("Impact:", scenario["impact"]) 
-        st.write("Immediate Action:")
-        for action in scenario["immediate_action"]:
-            st.write(f"- {action}")
-        if visible:
-            st.warning(f"Immediate actions applied: {', '.join(scenario['immediate_action'])}")
-        st.markdown('</div>', unsafe_allow_html=True)
+        st.markdown(f"""
+            <div class='card' style='background: rgba(37, 99, 235, 0.05); border-left: 4px solid var(--primary);'>
+                <p style='font-size: 0.7rem; color: var(--primary); font-weight: 800; text-transform: uppercase;'>Technical Investigation</p>
+                <h3 style='margin: 10px 0; background: none; -webkit-text-fill-color: #fff;'>Investigation Findings</h3>
+                <div style='font-size: 0.85rem; color: #e2e8f0;'>
+                    <p style='margin: 8px 0;'><b>ROOT CAUSE:</b> {scenario['root_cause']}</p>
+                    <p style='margin: 8px 0;'><b>IMPACT:</b> {scenario['impact']}</p>
+                </div>
+            </div>
+        """, unsafe_allow_html=True)
 
 
 def qms_dashboard():
     """Renders a dynamic, data-driven Quality Management Dashboard."""
     st.markdown("""
         <div class='fade-in' style='margin-bottom: 30px;'>
-            <h1 style='margin: 0; font-size: 2.5rem; background: linear-gradient(90deg, #1e293b, #475569); -webkit-background-clip: text; -webkit-text-fill-color: transparent;'>QMS Dashboard</h1>
-            <p style='color: var(--text-muted); font-size: 1.1rem;'>Enterprise Quality Performance & Regulatory Compliance</p>
+            <h1 style='margin: 0; font-size: 2.5rem; background: linear-gradient(90deg, #1e293b, #475569); -webkit-background-clip: text; -webkit-text-fill-color: transparent;'>Enterprise Quality Hub</h1>
+            <p style='color: var(--text-muted); font-size: 1.1rem;'>Strategic compliance & operational excellence oversight</p>
         </div>
     """, unsafe_allow_html=True)
 
     deviations = st.session_state.acknowledged_deviations
     
-    # 1. KPI Metrics Calculations
+    # 1. KPI Metrics
     total_devs = len(deviations)
     completed_devs = len([d for d in deviations if d.get("Status") == "Completed"])
     critical_devs = len([d for d in deviations if d.get("Severity") in ["Critical", "Major"]])
     capa_execution = len([d for d in deviations if d.get("DocData") and d["DocData"].get("Saved")])
     
-    # 2. KPI Tiles
     m1, m2, m3, m4 = st.columns(4)
     with m1:
         st.markdown(f"""
             <div class='card' style='text-align: center; padding: 20px !important;'>
                 <p style='color: var(--text-muted); font-size: 0.8rem; font-weight: 600; margin-bottom: 5px;'>TOTAL DEVIATIONS</p>
-                <p style='font-size: 2.2rem; font-weight: 800; color: #1e293b; margin: 0;'>{total_devs}</p>
+                <p style='font-size: 2.2rem; font-weight: 800; color: var(--primary); margin: 0;'>{total_devs}</p>
             </div>
         """, unsafe_allow_html=True)
     with m2:
@@ -579,131 +736,62 @@ def qms_dashboard():
         st.markdown(f"""
             <div class='card' style='text-align: center; padding: 20px !important;'>
                 <p style='color: var(--text-muted); font-size: 0.8rem; font-weight: 600; margin-bottom: 5px;'>AVG CYCLE TIME</p>
-                <p style='font-size: 2.2rem; font-weight: 800; color: #2563eb; margin: 0;'>0.8 <span style='font-size: 1rem;'>HRS</span></p>
+                <p style='font-size: 2.2rem; font-weight: 800; color: #10b981; margin: 0;'>0.8h</p>
             </div>
         """, unsafe_allow_html=True)
     with m4:
         st.markdown(f"""
             <div class='card' style='text-align: center; padding: 20px !important;'>
-                <p style='color: var(--text-muted); font-size: 0.8rem; font-weight: 600; margin-bottom: 5px;'>CAPA EXECUTION</p>
-                <p style='font-size: 2.2rem; font-weight: 800; color: #10b981; margin: 0;'>{capa_execution}</p>
+                <p style='color: var(--text-muted); font-size: 0.8rem; font-weight: 600; margin-bottom: 5px;'>COMPLIANCE GAIN</p>
+                <p style='font-size: 2.2rem; font-weight: 800; color: #8b5cf6; margin: 0;'>+18%</p>
             </div>
         """, unsafe_allow_html=True)
 
     st.markdown("<br>", unsafe_allow_html=True)
 
-    col_left, col_right = st.columns([2, 1])
-
-    with col_left:
-        # 3. Dynamic CAPA & Record Registry
-        st.markdown("### 📋 CAPA & Compliance Registry")
-        st.caption("Active monitoring of documented root causes and mitigation plans.")
+    # 2. Trends & Records
+    t_col1, t_col2 = st.columns([2, 1])
+    with t_col1:
+        st.markdown("### 📈 Compliance Velocity")
+        trend_data = pd.DataFrame({
+            "Month": ["Jan", "Feb", "Mar", "Apr", "May", "Jun"],
+            "Incidents": [45, 38, 42, 30, 25, 12],
+            "Resolved": [40, 42, 40, 35, 28, 15]
+        })
+        st.area_chart(trend_data.set_index("Month"), height=250)
         
-        search_query = st.text_input("Filter by Batch ID or Deviation ID", placeholder="Search...", label_visibility="collapsed")
-        
+        st.markdown("### 📋 CAPA & Record Registry")
         if not deviations:
-            st.info("No quality records found. Document a deviation in the Management screen to populate this dashboard.")
+            st.info("No quality records found.")
         else:
-            filtered_devs = [d for d in deviations if search_query.lower() in d.get("Batch ID", "").lower() or search_query.lower() in d.get("Deviation ID", "").lower()]
-            
-            if not filtered_devs:
-                st.warning(f"No records match '{search_query}'")
-            else:
-                # Table of documented records
-                cols = st.columns([1, 1.2, 1.8, 1.8, 1])
-                headers = ["Dev ID", "Batch ID", "Root Cause", "Mitigation Plan", "Status"]
-                for col, h in zip(cols, headers):
-                    col.markdown(f"**{h}**")
-                st.markdown("---")
-                
-                for dev in filtered_devs:
-                    inv_data = dev.get("InvestigationData", {})
-                    doc_data = dev.get("DocData", {})
-                    
-                    c1, c2, c3, c4, c5 = st.columns([1, 1.2, 1.8, 1.8, 1])
-                    c1.write(dev.get("Deviation ID", "N/A"))
-                    c2.write(dev.get("Batch ID", "N/A"))
-                    
-                    rc = inv_data.get("SelectedRootCause", "Pending Analysis")
-                    c3.markdown(f"<p style='font-size: 0.85rem;'>{rc}</p>", unsafe_allow_html=True)
-                    
-                    capa = doc_data.get("CAPAPlan", "Not yet documented")
-                    if len(capa) > 60: capa = capa[:57] + "..."
-                    c4.markdown(f"<p style='font-size: 0.85rem;'>{capa}</p>", unsafe_allow_html=True)
-                    
-                    status = dev.get("Status", "To-do")
-                    stat_color = "orange" if status == "To-do" else "blue" if status == "In-progress" else "green"
-                    c5.markdown(f":{stat_color}[{status}]")
-                    st.markdown("<div style='margin-bottom: 5px; border-bottom: 1px solid #f1f5f9;'></div>", unsafe_allow_html=True)
-
-    with col_right:
-        st.markdown("### 🕒 Recent Quality Events")
-        st.caption("Real-time feed of documented records.")
-        
-        recent_events = deviations[-5:][::-1] # Last 5, most recent first
-        
-        if not recent_events:
-            st.info("No recent events.")
-        else:
-            for ev in recent_events:
-                sev = ev.get("Severity", "Minor")
-                dot_color = "#ef4444" if sev in ["Critical", "Major"] else "#f59e0b" if sev == "Moderate" else "#10b981"
+            for d in deviations[-5:]:
                 st.markdown(f"""
-                    <div style='border-left: 2px solid #e2e8f0; padding-left: 20px; position: relative; margin-bottom: 20px;'>
-                        <div style='position: absolute; left: -6px; top: 0; width: 10px; height: 10px; border-radius: 50%; background: {dot_color}; border: 2px solid white;'></div>
-                        <p style='margin: 0; font-size: 0.85rem; font-weight: 700; color: #1e293b;'>{ev.get('Batch ID')}</p>
-                        <p style='margin: 0; font-size: 0.75rem; color: var(--text-muted);'>{ev.get('Event')} • {ev.get('Time')}</p>
-                        <p style='margin: 5px 0 0 0; font-size: 0.7rem; font-weight: 600; color: {dot_color}; uppercase;'>{ev.get('Severity').upper()}</p>
+                    <div class='card' style='padding: 15px !important; margin-bottom: 10px;'>
+                        <div style='display: flex; justify-content: space-between; align-items: center;'>
+                            <div>
+                                <h4 style='margin: 0;'>{d['Batch ID']} - {d['Event']}</h4>
+                                <p style='font-size: 0.75rem; color: var(--text-muted);'>{d['Time']} | Site: Global Operations</p>
+                            </div>
+                            <div class='badge-premium'>{d.get('Status', 'To-do')}</div>
+                        </div>
                     </div>
                 """, unsafe_allow_html=True)
 
-    st.markdown("<br>", unsafe_allow_html=True)
-    f1, f2 = st.columns(2)
-    with f1:
-        open_investigations = total_devs - completed_devs
-        status_text = "READY" if open_investigations == 0 else "REVIEW REQUIRED"
-        status_color = "#10b981" if open_investigations == 0 else "#f59e0b"
-        status_icon = "🟢" if open_investigations == 0 else "🟡"
-        
-        st.markdown(f"""
-            <div class='card' style='height: 320px; display: flex; flex-direction: column;'>
-                <h3 style='margin: 0;'>⚖️ Regulatory Audit Readiness</h3>
-                <p style='color: var(--text-muted); font-size: 0.8rem; margin-top: 5px;'>Verification of Data Integrity and ALCOA+ Principles.</p>
-                <div style='margin-top: 15px;'>
-                    <p style='font-size: 1.2rem; font-weight: 700; color: {status_color}; margin: 0;'>{status_icon} {status_text}</p>
-                </div>
-                <div style='margin-top: 15px; font-size: 0.9rem;'>
-                    <p style='margin: 5px 0;'>- <b>Signature Traceability:</b> 100% Verified</p>
-                    <p style='margin: 5px 0;'>- <b>Time-Stamping Reliability:</b> 100% Verified</p>
-                    <p style='margin: 5px 0;'>- <b>ALCOA+ Gap Analysis:</b> {open_investigations} pending investigations</p>
-                </div>
-                <div style='margin-top: auto; padding-top: 10px;'>
-                    <div style='background: linear-gradient(90deg, #2563eb, #3b82f6); color: white; text-align: center; padding: 10px; border-radius: 10px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 12px rgba(37, 99, 235, 0.2);'>
-                        Generate Audit Package
-                    </div>
-                </div>
-            </div>
-        """, unsafe_allow_html=True)
-
-    with f2:
+    with t_col2:
+        st.markdown("### 🛡️ Audit Readiness")
         compliance_rate = (completed_devs/total_devs*100) if total_devs > 0 else 100
         st.markdown(f"""
-            <div class='card' style='height: 320px; display: flex; flex-direction: column;'>
-                <h3 style='margin: 0;'>🧬 Global Compliance Score</h3>
-                <p style='color: var(--text-muted); font-size: 0.8rem; margin-top: 5px;'>Performance across distributed manufacturing sites.</p>
-                <div style='margin-top: 20px;'>
-                    <h2 style='margin:0; color: #2563eb;'>{compliance_rate:.1f}%</h2>
+            <div class='card'>
+                <p style='font-size: 0.8rem; color: var(--text-muted);'>TRUST INDEX</p>
+                <h2 style='margin:0; color: {("#10b981" if compliance_rate > 90 else "#f59e0b")};'>{compliance_rate:.1f}%</h2>
+                <div style='width: 100%; background: rgba(255,255,255,0.05); height: 8px; border-radius: 4px; margin: 15px 0;'>
+                    <div style='width: {compliance_rate}%; background: var(--primary); height: 100%;'></div>
                 </div>
-                <div style='margin-top: 20px;'>
-                    <div style='width: 100%; background: #e2e8f0; height: 12px; border-radius: 6px; overflow: hidden;'>
-                        <div style='width: {compliance_rate}%; background: #2563eb; height: 100%; transition: width 0.5s ease;'></div>
-                    </div>
-                    <p style='font-size: 0.8rem; color: var(--text-muted); margin-top: 10px;'>Target: 95.0% Compliance Rate for Q1</p>
-                </div>
-                <div style='margin-top: auto; color: #10b981; font-weight: 600; font-size: 1rem; display: flex; align-items: center; gap: 8px;'>
-                    <span style='background: #dcfce7; border-radius: 50%; width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; font-size: 0.7rem;'>✓</span>
-                    All sites within acceptable variance
-                </div>
+                <p style='font-size: 0.75rem; color: var(--text-muted);'>ALCOA+ Principles Verified</p>
+                <hr style='opacity: 0.1; margin: 20px 0;'>
+                <button style='width: 100%; background: var(--primary); color: white; border: none; padding: 12px; border-radius: 8px; font-weight: 600; cursor: pointer;'>
+                    Generate Audit Package
+                </button>
             </div>
         """, unsafe_allow_html=True)
 
@@ -829,8 +917,7 @@ def lims_screen():
             if st.session_state.step > 3:
                 root_cause_panel(visible=(st.session_state.step > 3))
 
-def qms_screen():
-    st.header("QMS — Quality Management System 🏛️")
+# qms_screen removed as it is consolidated into qms_dashboard
 
 def predict_severity(event_text):
     """Simulated ML model to predict severity from event description."""
@@ -847,90 +934,8 @@ def render_stepper(current_step=1, role=None):
     """Renders a high-end horizontal stepper for the deviation workflow."""
     steps = ["Identification", "Reporting", "Investigation", "Documentation", "Implementation"]
     
-    st.markdown("""
-    <style>
-    .stepper-row {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        padding: 40px 20px;
-        background: transparent;
-        position: relative;
-    }
-    .stepper-connector {
-        flex: 1;
-        height: 4px;
-        background: #e2e8f0;
-        margin: 0 10px;
-        position: relative;
-        top: -15px;
-        border-radius: 4px;
-        overflow: hidden;
-    }
-    .stepper-connector-active {
-        width: 0%;
-        height: 100%;
-        background: linear-gradient(90deg, #2563eb, #3b82f6);
-        transition: width 0.8s cubic-bezier(0.4, 0, 0.2, 1);
-    }
-    .stepper-node {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        width: 120px;
-        position: relative;
-        z-index: 2;
-    }
-    .stepper-icon {
-        width: 44px;
-        height: 44px;
-        border-radius: 12px;
-        background: #ffffff;
-        border: 2px solid #e2e8f0;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        font-weight: 700;
-        color: #94a3b8;
-        transition: all 0.3s ease;
-        box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
-        font-size: 1.1rem;
-    }
-    .stepper-node.active .stepper-icon {
-        border-color: #2563eb;
-        color: #2563eb;
-        background: #eff6ff;
-        transform: scale(1.1);
-        box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.1);
-    }
-    .stepper-node.completed .stepper-icon {
-        background: #2563eb;
-        border-color: #2563eb;
-        color: white;
-    }
-    .stepper-node.disabled .stepper-icon {
-        background: #f8fafc;
-        color: #cbd5e1;
-        border-color: #f1f5f9;
-        box-shadow: none;
-    }
-    .stepper-text {
-        margin-top: 12px;
-        font-size: 0.75rem;
-        font-weight: 600;
-        color: #64748b;
-        text-transform: uppercase;
-        letter-spacing: 0.05em;
-        text-align: center;
-    }
-    .stepper-node.active .stepper-text {
-        color: #1e293b;
-    }
-    .stepper-node.completed .stepper-text {
-        color: #2563eb;
-    }
-    </style>
-    """, unsafe_allow_html=True)
+    # CSS is now handled by inject_premium_styles to prevent duplication
+    pass
 
     html = '<div class="stepper-row">'
     for i, label in enumerate(steps, 1):
@@ -988,32 +993,32 @@ def simulate_llm_reporting(dev):
 def get_possible_root_causes(dev):
     """Simulates AI-suggested root causes with citations based on context."""
     event = dev['Event'].lower()
-    if "temperature" in event or "heat" in event:
+    if "temp" in event or "cooling" in event or "thermal" in event:
         return [
-            {"cause": "PID Loop Tuning Required", "citation": "Ref: Thermal Trend Log #882"},
-            {"cause": "Heating Element Degradation", "citation": "Ref: Mnt. Sch. 2024-Q3"},
-            {"cause": "Thermocouple Drift", "citation": "Ref: Calib. Cert #ATC-99"},
-            {"cause": "Ambient HVAC Fluctuation", "citation": "Ref: BMS Delta-V Log"}
+            {"cause": "PID Loop Tuning Required", "confidence": 0.88, "citation": "Ref: Historical Drift Log #712"},
+            {"cause": "Heat Exchanger Fouling", "confidence": 0.65, "citation": "Ref: Thermal Efficiency Model v2.1"},
+            {"cause": "Cooling Valve Stiction", "confidence": 0.42, "citation": "Ref: Maintenance Records SOP-MNT-101"},
+            {"cause": "Ambient Humidity Interference", "confidence": 0.15, "citation": "Ref: Site Environmental Monitor"}
         ]
     elif "pressure" in event or "leak" in event:
         return [
-            {"cause": "Gasket Integrity Failure", "citation": "Ref: Gasket Life-Cycle Model"},
-            {"cause": "Pressure Relief Valve Fatigue", "citation": "Ref: SOP-MNT-12, Sec 4.2"},
-            {"cause": "Compressed Air Supply Drop", "citation": "Ref: Utility Monitoring System"},
-            {"cause": "Pump Seal Wear", "citation": "Ref: Pump Vibration Analysis"}
+            {"cause": "Gasket Integrity Failure", "confidence": 0.92, "citation": "Ref: Gasket Life-Cycle Model"},
+            {"cause": "Pressure Relief Valve Fatigue", "confidence": 0.74, "citation": "Ref: SOP-MNT-12, Sec 4.2"},
+            {"cause": "Compressed Air Supply Drop", "confidence": 0.51, "citation": "Ref: Utility Monitoring System"},
+            {"cause": "Pump Seal Wear", "confidence": 0.38, "citation": "Ref: Pump Vibration Analysis"}
         ]
     elif "ph" in event or "conductivity" in event:
         return [
-            {"cause": "Sensor Calibration Error", "citation": "Ref: NIST Traceability Log"},
-            {"cause": "Buffer Out-of-Spec", "citation": "Ref: Batch Record #BR-202"},
-            {"cause": "Proportional Valve Clog", "citation": "Ref: CIP Recovery Data"},
-            {"cause": "Incomplete Mixing Step", "citation": "Ref: Agitator RPM Log"}
+            {"cause": "Sensor Calibration Error", "confidence": 0.95, "citation": "Ref: NIST Traceability Log"},
+            {"cause": "Buffer Out-of-Spec", "confidence": 0.82, "citation": "Ref: Batch Record #BR-202"},
+            {"cause": "Proportional Valve Clog", "confidence": 0.55, "citation": "Ref: CIP Recovery Data"},
+            {"cause": "Incomplete Mixing Step", "confidence": 0.31, "citation": "Ref: Agitator RPM Log"}
         ]
     return [
-        {"cause": "Equipment Mechanical Failure", "citation": "Ref: Asset History Log"},
-        {"cause": "SOP v4.2 Non-Compliance", "citation": "Ref: QA Training Matrix"},
-        {"cause": "Auxiliary Utility Interruption", "citation": "Ref: Site Energy Monitor"},
-        {"cause": "Raw Material Lot Inconsistency", "citation": "Ref: Supplier COA Data"}
+        {"cause": "Equipment Mechanical Failure", "confidence": 0.60, "citation": "Ref: Asset History Log"},
+        {"cause": "SOP v4.2 Non-Compliance", "confidence": 0.45, "citation": "Ref: QA Training Matrix"},
+        {"cause": "Auxiliary Utility Interruption", "confidence": 0.25, "citation": "Ref: Site Energy Monitor"},
+        {"cause": "Raw Material Lot Inconsistency", "confidence": 0.10, "citation": "Ref: Supplier COA Data"}
     ]
 
 def get_detailed_llm_response(dev, cause_dict):
@@ -1096,387 +1101,337 @@ def get_capa_recommendation(dev, cause_dict):
 * {data['Prevention']} 
 * *Citation: Historical success rate for this intervention is 98.4% across Global Sites.*
 
-* Ensure all actions are logged as per **[{data['SOP']}]({data['URL']})**.
+* Ensure all actions are logged as per **SOP-QA-DEV-10**.
 * A re-validation of the **{dev['Equipment']}** Performance Qualification (PQ) status is recommended.
 """
     capa_response += "\nDigital Twin Signature: 🤖 Verification verified via LLM RAG-Ref: *CAPA-Global-Database*.\n"
     
     return capa_response, data
 
-@st.dialog("Deviation Details", width="large")
-def deviation_detail_modal(dev, role="Department"):
-    # Compact Header
-    st.markdown(f"#### 🚩 Batch: {dev['Batch ID']} ({role} View)")
+@st.dialog("Agentic Deviation Control", width="large")
+def deviation_detail_modal(dev, role="QA Lead"):
+    # Automated Triage (Ensures agent is never stuck in 'Waiting')
+    if "AgentState" not in dev or dev["AgentState"]["TriageAgent"]["status"] == "Idle":
+        AgenticOrchestrator.triage_deviation(dev)
+        st.rerun()
     
-    # Logic to handle Analyst defaulting to Investigation if Reporting is "ready"
-    actual_step = dev.get('WorkflowStep', 2)
-    
-    # Calculate screen to display based on role and actual progress
-    if role == "QA Lead":
-        # QA Lead defaults to Reporting (Stage 2)
-        display_step = min(actual_step, 2)
-    else: # Quality Investigator
-        # Investigator defaults to Investigation (Stage 3)
-        display_step = actual_step
-        if actual_step == 2:
-            display_step = 3
-    
-    render_stepper(current_step=actual_step, role=role)
-    
-    # Detail Grid (Upper Pane)
-    severity_options = ["Minor", "Moderate", "Major", "Critical"]
-    current_sev = dev.get('Severity', predict_severity(dev['Event']))
-    if current_sev not in severity_options:
-        severity_options.append(current_sev)
-    
-    c1, c2, c3 = st.columns([1.2, 1, 1.2])
-    with c1:
-        st.caption("Event Details")
-        st.write(f"**Event:** {dev['Event']}")
-        st.write(f"**Time:** {dev['Time']}")
-    with c2:
-        st.caption("Context")
-        st.write(f"**Operator:** {dev['Operator']}")
-        st.write(f"**Equipment:** {dev['Equipment']}")
-    with c3:
-        st.caption("Criticality")
-        # Severity is editable by QA Lead only while in preliminary Reporting phase
-        is_sev_editable = role == "QA Lead" and actual_step == 2
-        selected_sev = st.selectbox(
-            "Assign Severity",
-            options=severity_options,
-            index=severity_options.index(current_sev),
-            label_visibility="collapsed",
-            disabled=not is_sev_editable
-        )
-        if selected_sev != current_sev:
-            dev['Severity'] = selected_sev
-            st.rerun()
+    # Handle specialized hub actions
+    modal_action = st.session_state.get("modal_action")
+    if modal_action == "scientific" and "ScientificEvidence" not in dev:
+        AgenticOrchestrator.analyze_scientific_evidence(dev)
+        st.session_state.modal_action = None # Clear after trigger
+        st.rerun()
+    elif modal_action == "compliance" and "ComplianceValidation" not in dev:
+        AgenticOrchestrator.validate_compliance(dev)
+        st.session_state.modal_action = None # Clear after trigger
+        st.rerun()
 
-    # Upper Pane: Finalized Reporting Details
-    if "ReportingData" in dev:
-        st.markdown("---")
-        st.caption("📋 Finalized Reporting Summary (Auto-populated by LLM/RAG)")
-        data = dev["ReportingData"]
-        sc1, sc2, sc3 = st.columns(3)
-        with sc1:
-            st.write(f"**Nature:** {data['Nature'][:50]}...")
-            st.write(f"**Location:** {data['Location']}")
-        with sc2:
-            st.write(f"**Occurred:** {data['DateTime']}")
-            st.write(f"**Personnel:** {data['Personnel']}")
-        with sc3:
-            st.write(f"**Potential Impact:** {data['Impact'][:50]}...")
-
-    st.markdown("<br>", unsafe_allow_html=True) 
+    # Initialize chat history for this specific deviation
+    dev_id = dev.get("Deviation ID", "N/A")
+    if dev_id not in st.session_state.chat_history:
+        st.session_state.chat_history[dev_id] = [
+            {"role": "assistant", "content": f"Hello, I am your **Multi-Agent Orchestrator**. I've already performed a preliminary triage on Batch {dev['Batch ID']}. How can I assist you with the RCA or CAPA today?"}
+        ]
     
-    # Dynamic Workflow Content
-    if display_step == 2:
-        st.markdown("##### 📝 Stage 2: Reporting")
-        
-        # Initialize LLM-simulated data if missing
-        if "ReportingData" not in dev:
-            dev["ReportingData"] = simulate_llm_reporting(dev)
-            
-        data = dev["ReportingData"]
-        # Can only edit if role is QA Lead AND we are still in Reporting phase (actual_step == 2)
-        can_edit = role == "QA Lead" and actual_step == 2
-        
-        if can_edit:
-            st.caption("💡 Fields auto-populated by LLM/RAG from event logs. Please verify/edit.")
-            r1, r2 = st.columns(2)
-            with r1:
-                data['Nature'] = st.text_area("Nature of Deviation", data['Nature'], height=80)
-                data['Location'] = st.text_input("Location / Unit Operation", data['Location'])
-                data['Personnel'] = st.text_input("Personnel Involved", data['Personnel'])
-            with r2:
-                data['DateTime'] = st.text_input("Date & Time of Occurrence", data['DateTime'])
-                data['Impact'] = st.text_area("Potential Impact on Quality/Safety", data['Impact'], height=130)
-        else:
-            st.info("Reporting phase complete. Investigation required.")
-            st.caption("Scroll up to see finalized reporting details in the upper pane.")
-            
-    elif display_step == 3:
-        st.markdown("##### 🔍 Stage 3: Investigation (AI Assistant)")
-        
-        # Initialize Investigation Data
-        if "InvestigationData" not in dev:
-            causes = get_possible_root_causes(dev)
-            options_text = "\n".join([f"- **{c['cause']}** ({c['citation']})" for c in causes])
-            dev["InvestigationData"] = {
-                "Chat": [
-                    {"role": "assistant", "content": f"I've analyzed the batch logs and equipment diagnostics for **{dev['Equipment']}**. Based on the telemetry, I've identified the following 4 potential root causes:\n\n{options_text}\n\nPlease select the cause that aligns with your on-site physical inspection."}
-                ],
-                "SelectedRootCause": None,
-                "Causes": causes
-            }
-        
-        inv_data = dev["InvestigationData"]
-        
-        # Chat Interface
-        chat_container = st.container(height=350)
-        with chat_container:
-            for msg in inv_data["Chat"]:
-                with st.chat_message(msg["role"]):
-                    st.markdown(msg["content"])
-        
-        # Investigator Interaction
-        if role == "Quality Investigator" and not inv_data["SelectedRootCause"]:
-            st.caption("👈 **Select a cause or use manual entry for self-assessment:**")
-            
-            # Use columns for AI causes
-            cols = st.columns(2)
-            for i, cause_item in enumerate(inv_data["Causes"]):
-                btn_col = cols[i % 2]
-                btn_label = f"{cause_item['cause']}\n({cause_item['citation']})"
-                if btn_col.button(btn_label, key=f"rc_btn_{i}", use_container_width=True):
-                    inv_data["SelectedRootCause"] = cause_item["cause"]
-                    inv_data["Chat"].append({"role": "user", "content": f"I confirm the root cause as: **{cause_item['cause']}**"})
-                    analysis_response = get_detailed_llm_response(dev, cause_item)
-                    capa_response, capa_data = get_capa_recommendation(dev, cause_item)
-                    inv_data["Chat"].append({"role": "assistant", "content": analysis_response})
-                    inv_data["Chat"].append({"role": "assistant", "content": capa_response})
-                    
-                    # Pre-populate Documentation Stage Data
-                    report_data = dev.get("ReportingData", {})
-                    dev["DocData"] = {
-                        "Owner": st.session_state.get('user_name', 'Analyst-01'),
-                        "Approver": "QA-Lead",
-                        "Date": datetime.now().strftime("%Y-%m-%d"),
-                        "AppDate": "",
-                        "EffectiveDate": datetime.now().strftime("%Y-%m-%d"),
-                        "Scope": "Product Quality System",
-                        "OtherInfo": "Internal Audit / Telemetry Deviation",
-                        "DetailedDescription": report_data.get("Nature", ""),
-                        "ImmediateActions": "Batch put on immediate hold. Primary manifold isolated. QA notified.",
-                        "CAPAPlan": f"Correction: {capa_data['Correction']}\nPrevention: {capa_data['Prevention']}\nReferenced SOP: {capa_data['SOP']}",
-                        "Disposition": "Pending",
-                        "Saved": False
-                    }
-                    st.rerun()
-
-            st.markdown("---")
-            # Manual Entry Option
-            if st.button("🛠️ Manual Entry (Self-Assessment)", use_container_width=True, type="secondary"):
-                st.session_state.show_manual_entry = True
-
-            if st.session_state.get("show_manual_entry"):
-                st.markdown("<div style='background: #fefce8; padding: 20px; border-radius: 12px; border: 1px solid #fef08a;'>", unsafe_allow_html=True)
-                st.markdown("<p style='font-weight: 700; color: #854d0e; margin-bottom: 10px;'>Technical Self-Assessment</p>", unsafe_allow_html=True)
-                manual_cause = st.text_input("Observed Root Cause", placeholder="Enter technical root cause...")
-                manual_capa = st.text_area("Custom CAPA Mitigation Plan", placeholder="Enter correction and prevention steps...", height=100)
-                
-                c1, c2 = st.columns(2)
-                with c1:
-                    if st.button("Confirm Assessment", type="primary", use_container_width=True):
-                        if not manual_cause or not manual_capa:
-                            st.warning("Please fill in both fields.")
-                        else:
-                            inv_data["SelectedRootCause"] = manual_cause
-                            inv_data["Chat"].append({"role": "user", "content": f"I am manually overriding AI suggestions.\n\n**Confirmed Cause:** {manual_cause}\n\n**MITIGATION PLAN:**\n{manual_capa}"})
-                            inv_data["Chat"].append({"role": "assistant", "content": "### ✅ Manual Override Recorded\nYour technical assessment has been logged as the official root cause. The documentation stage has been synchronized with your manual inputs."})
-                            
-                            # Pre-populate Documentation Stage Data (Manual)
-                            report_data = dev.get("ReportingData", {})
-                            dev["DocData"] = {
-                                "Owner": st.session_state.get('user_name', 'Analyst-01'),
-                                "Approver": "QA-Lead",
-                                "Date": datetime.now().strftime("%Y-%m-%d"),
-                                "AppDate": "",
-                                "EffectiveDate": datetime.now().strftime("%Y-%m-%d"),
-                                "Scope": "Product Quality System",
-                                "OtherInfo": "Manual Expert Override",
-                                "DetailedDescription": f"Manual Assessment: {manual_cause}",
-                                "ImmediateActions": "Standard containment applied.",
-                                "CAPAPlan": manual_capa,
-                                "Disposition": "Pending",
-                                "Saved": False
-                            }
-                            st.session_state.show_manual_entry = False
-                            st.rerun()
-                with c2:
-                    if st.button("Cancel", use_container_width=True):
-                        st.session_state.show_manual_entry = False
-                        st.rerun()
-                st.markdown("</div>", unsafe_allow_html=True)
-        
-        elif inv_data["SelectedRootCause"]:
-            st.success(f"Investigation Finalized: **{inv_data['SelectedRootCause']}**")
-            
-            # Button to clear cache and regenerate if links are broken
-            if st.button("🔄 Regenerate AI Recommendations", use_container_width=True):
-                inv_data["SelectedRootCause"] = None
-                if "reco" in st.session_state: del st.session_state["reco"]
-                st.rerun()
-                
-            st.checkbox("Batch Impact Confirmed / Investigation Recorded", value=dev.get('ImpactConfirmed', False), key="impact_chk")
-            dev['ImpactConfirmed'] = st.session_state.impact_chk
-        else:
-            st.info("Waiting for Analyst to finalize Investigation via AI Chat... 🤖")
-            
-    elif display_step == 4:
+    # Layout: Main Content (Left) + AI Assistant Sidebar (Right)
+    col_main, col_side = st.columns([2, 1])
+    
+    with col_main:
         st.markdown(f"""
-            <div class='fade-in' style='margin-bottom: 25px;'>
-                <h3 style='margin: 0; font-size: 1.8rem;'>Stage 4: Documentation</h3>
-                <p style='color: var(--text-muted); font-size: 1rem;'>Finalize the official investigation record</p>
+            <div style='display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;'>
+                <h2 style='margin: 0; background: none; -webkit-text-fill-color: #fff;'>🚩 Batch: {dev['Batch ID']}</h2>
+                <div class='badge-premium' style='background: rgba(37, 99, 235, 0.1); color: var(--primary);'>
+                    DEVIATION ID: {dev.get('Deviation ID', 'N/A')}
+                </div>
             </div>
         """, unsafe_allow_html=True)
         
-        if st.session_state.get("show_preview"):
-            st.markdown("<div class='card fade-in'>", unsafe_allow_html=True)
-            st.markdown("### 👁️ High-Fidelity Record Preview")
-            st.markdown(render_document_preview_html(dev, dev["DocData"]), unsafe_allow_html=True)
-            st.markdown("<br>", unsafe_allow_html=True)
-            
-            p1, p2 = st.columns(2)
-            with p1:
-                if st.button("⬅️ Back to Form", use_container_width=True):
-                    st.session_state.show_preview = False
-                    st.rerun()
-            with p2:
-                # Offer download inside the preview for convenience
-                doc_path = dev.get("LastDocPath")
-                if doc_path and os.path.exists(doc_path):
-                    with open(doc_path, "rb") as f:
-                        st.download_button(
-                            label="📥 Download Official .DOCX",
-                            data=f,
-                            file_name=os.path.basename(doc_path),
-                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                            use_container_width=True,
-                            type="primary"
-                        )
-            st.markdown("</div>", unsafe_allow_html=True)
-        else:
-            can_edit_doc = role == "Quality Investigator" and actual_step == 4
-            
-            if "DocData" not in dev:
-                report_data = dev.get("ReportingData", {})
-                dev["DocData"] = {
-                    "Owner": st.session_state.get('user_name', 'Analyst-01'),
-                    "Approver": "QA-Lead",
-                    "Date": datetime.now().strftime("%Y-%m-%d"),
-                    "AppDate": "",
-                    "EffectiveDate": datetime.now().strftime("%Y-%m-%d"),
-                    "Scope": "Product Quality System",
-                    "OtherInfo": "Internal Audit / Telemetry Deviation",
-                    "DetailedDescription": report_data.get("Nature", "N/A"),
-                    "ImmediateActions": "Standard containment applied.",
-                    "CAPAPlan": "Pending confirmation from investigation.",
-                    "Disposition": "Pending",
-                    "Saved": False
-                }
-            
-            doc_data = dev["DocData"]
-            
-            # Form layout
-            col1, col2 = st.columns(2)
-            with col1:
-                doc_data["Owner"] = st.text_input("Owner", doc_data["Owner"], disabled=not can_edit_doc)
-                doc_data["Date"] = st.text_input("Date", doc_data["Date"], disabled=not can_edit_doc)
-                doc_data["Scope"] = st.selectbox("Scope", ["Product Quality System", "Equipment Calibration", "Operator Training"], disabled=not can_edit_doc)
-            with col2:
-                doc_data["Approver"] = st.text_input("Approved by", doc_data["Approver"], disabled=not can_edit_doc)
-                doc_data["EffectiveDate"] = st.date_input("Effective Date", disabled=not can_edit_doc).strftime("%Y-%m-%d")
-                doc_data["OtherInfo"] = st.text_area("Additional Info", doc_data["OtherInfo"], disabled=not can_edit_doc, height=68)
-
-            doc_data["DetailedDescription"] = st.text_area("Detailed Description of Event", doc_data.get("DetailedDescription", ""), height=100, disabled=not can_edit_doc, help="Provide a comprehensive narrative of the deviation event.")
-            doc_data["ImmediateActions"] = st.text_area("Correction / Immediate Actions", doc_data.get("ImmediateActions", ""), height=80, disabled=not can_edit_doc, help="Document what was done immediately to contain the issue.")
-            doc_data["CAPAPlan"] = st.text_area("CAPA Plan (Corrective/Preventive Actions)", doc_data.get("CAPAPlan", ""), height=120, disabled=not can_edit_doc, help="Detailed plan to prevent recurrence.")
-            doc_data["Disposition"] = st.selectbox("Batch Disposition", ["Pending", "Use As Is", "Rework", "Scrap", "Return to Supplier"], index=0, disabled=not can_edit_doc)
-
-            st.markdown("---")
-            
-            c1, c2 = st.columns(2)
-            with c1:
-                if st.button("👁️ View Deviation Record", use_container_width=True):
-                    # Generate DOCX in background
-                    doc_path = generate_deviation_docx(dev, doc_data)
-                    dev["LastDocPath"] = doc_path
-                    # Toggle Preview Mode
-                    st.session_state.show_preview = True
-                    st.rerun()
-            
-            with c2:
-                if can_edit_doc:
-                    if st.button("💾 Save Deviation Record", type="primary", use_container_width=True):
-                        # Ensure document is generated even if user didn't click "View"
-                        if "LastDocPath" not in dev:
-                            doc_path = generate_deviation_docx(dev, doc_data)
-                            dev["LastDocPath"] = doc_path
-                        
-                        doc_data["Saved"] = True
-                        dev["Status"] = "Completed"
-                        st.success("Deviation record saved and finalized in system.")
-                        st.toast("Documentation Stage Complete")
-                        # Auto advance is usually good here
-                        dev['WorkflowStep'] = 5
-                        st.rerun()
-                else:
-                    st.info("Record Locked: Workflow finalized or Analyst review pending.")
-            
-    elif display_step == 5:
-        st.markdown("##### ⚙️ Stage 5: Implementation")
-        st.success("Workflow completed.")
-        st.caption("Summary: Calibration verified, SOP updated, Operator retrained.")
-
-    st.markdown("---") 
-    
-    btn1, btn2 = st.columns(2)
-    with btn1:
-        if st.button("Close", use_container_width=True):
-            st.session_state.current_view_dev = None
-            st.session_state.current_view_role = None
-            st.rerun()
-    with btn2:
-        # Navigation logic
-        can_advance = False
-        show_button = False
-        label = "Next Step →"
+        actual_step = dev.get('WorkflowStep', 2)
+        render_stepper(current_step=actual_step, role=role)
         
-        if role == "QA Lead" and actual_step == 2:
-            can_advance = True
-            show_button = True
-            label = "Save & Finalize Reporting ✓"
-        elif role == "Quality Investigator":
-            if actual_step == 2: # Logic for moving from 2 to 4 (since 3 is interactive)
-                show_button = False # Handled by AI Chat buttons
-            elif actual_step == 3:
-                show_button = True
-                label = "Proceed to Documentation Stage →"
-                inv_data = dev.get("InvestigationData", {})
-                if inv_data.get("SelectedRootCause") and dev.get('ImpactConfirmed'):
-                    can_advance = True
-            elif actual_step == 4:
-                show_button = True
-                can_advance = dev.get("DocData", {}).get("Saved", False)
+        st.markdown("<br>", unsafe_allow_html=True)
+        
+        # Industry Feature: Batch Risk Profile
+        with st.container():
+            st.markdown("""
+                <div class='card' style='padding: 15px !important; background: rgba(255, 255, 255, 0.02);'>
+                    <p style='font-size: 0.7rem; color: var(--text-muted); font-weight: 700; margin-bottom: 10px; text-transform: uppercase;'>Batch Risk Profile</p>
+                    <div style='display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px;'>
+                        <div style='text-align: center;'>
+                            <div style='font-size: 0.9rem; font-weight: 800; color: #10b981;'>LOW</div>
+                            <div style='font-size: 0.55rem; color: var(--text-muted);'>SAFETY</div>
+                        </div>
+                        <div style='text-align: center;'>
+                            <div style='font-size: 0.9rem; font-weight: 800; color: #f59e0b;'>MID</div>
+                            <div style='font-size: 0.55rem; color: var(--text-muted);'>PURITY</div>
+                        </div>
+                        <div style='text-align: center;'>
+                            <div style='font-size: 0.9rem; font-weight: 800; color: #10b981;'>LOW</div>
+                            <div style='font-size: 0.55rem; color: var(--text-muted);'>POTENCY</div>
+                        </div>
+                        <div style='text-align: center;'>
+                            <div style='font-size: 0.9rem; font-weight: 800; color: #2563eb;'>92%</div>
+                            <div style='font-size: 0.55rem; color: var(--text-muted);'>EFFICACY</div>
+                        </div>
+                    </div>
+                </div>
+            """, unsafe_allow_html=True)
 
-        if show_button:
-            if st.button(label, use_container_width=True, type="primary", disabled=not can_advance):
-                if role == "Quality Investigator" and actual_step == 3:
-                    if dev.get("Status") == "To-do": # Safety check
-                        dev["Status"] = "In-progress"
-                dev['WorkflowStep'] = actual_step + 1
+        # Agent Insights Panel
+        with st.expander("🤖 Agent Reasoning & Intelligence Matrix", expanded=True):
+            tabs = st.tabs(["🎯 Triage", "⚖️ Assignment", "🔬 Scientific", "📜 Compliance"])
+            
+            with tabs[0]: # Triage
+                if "Severity" not in dev:
+                    AgenticOrchestrator.triage_deviation(dev)
+                
+                st.markdown(f"<div class='badge-premium' style='background: rgba(16, 185, 129, 0.1); color: #10b981; margin-bottom: 10px;'>● TRIAGE VERIFIED: {dev.get('Severity', 'N/A')}</div>", unsafe_allow_html=True)
+                if dev.get("AgentState", {}).get("TriageAgent", {}).get("last_thought"):
+                    st.markdown(f"<p style='font-size: 0.85rem; color: #1e293b; line-height: 1.4; font-weight: 500;'>{dev['AgentState']['TriageAgent']['last_thought']}</p>", unsafe_allow_html=True)
+
+            with tabs[1]: # Assignment
+                if "SuggestedAssignee" not in dev:
+                    AgenticOrchestrator.suggest_assignment(dev)
+                
+                st.markdown(f"<div class='badge-premium' style='background: rgba(37, 99, 235, 0.1); color: var(--primary); margin-bottom: 10px;'>● AI-RECOMMENDED EXPERT: {dev.get('SuggestedAssignee', 'N/A')}</div>", unsafe_allow_html=True)
+                if dev.get("AgentState", {}).get("ResourceAgent", {}).get("last_thought"):
+                    st.markdown(f"<p style='font-size: 0.85rem; color: #1e293b; line-height: 1.4; font-weight: 500;'>{dev['AgentState']['ResourceAgent']['last_thought']}</p>", unsafe_allow_html=True)
+            
+            with tabs[2]: # Scientific
+                if "ScientificEvidence" not in dev:
+                    AgenticOrchestrator.analyze_scientific_evidence(dev)
+                
+                st.markdown("<div class='badge-premium' style='background: rgba(124, 58, 237, 0.1); color: var(--secondary); margin-bottom: 10px;'>● TELEMETRY SCRUB COMPLETE</div>", unsafe_allow_html=True)
+                for evid in dev.get("ScientificEvidence", []):
+                    st.markdown(f"<div style='font-size: 0.8rem; color: #1e293b; margin-bottom: 6px; font-weight: 500;'>🔬 {evid}</div>", unsafe_allow_html=True)
+            
+            with tabs[3]: # Compliance
+                st.link_button("📕 Review SOP-QA-DEV-10", f"{st.session_state.get('url_base', '')}/?view_sop=1", use_container_width=True)
+                if not dev.get("AgentState", {}).get("ComplianceAgent", {}).get("last_thought"):
+                    AgenticOrchestrator.validate_compliance(dev)
+                
+                if dev.get("AgentState", {}).get("ComplianceAgent", {}).get("last_thought"):
+                    st.markdown(f"<div class='card' style='padding: 10px !important; margin-top: 10px; background: rgba(255,255,255,0.02); font-size: 0.8rem; color: #1e293b; font-weight: 500;'>{dev['AgentState']['ComplianceAgent']['last_thought']}</div>", unsafe_allow_html=True)
+
+        st.markdown("---")
+        # Workflow Sections (Stage 2, 3, 4, 5) - Condensed for Agentic efficiency
+        if actual_step == 2:
+            st.markdown("#### Stage 2: Reporting")
+            # Reporting Data handling (similar to before but more streamlined)
+            if "ReportingData" not in dev:
+                dev["ReportingData"] = simulate_llm_reporting(dev)
+            st.json(dev["ReportingData"])
+            if st.button("Confirm Reporting Data", type="primary", use_container_width=True):
+                dev['WorkflowStep'] = 3
                 st.rerun()
+        
+        elif actual_step == 3:
+            st.markdown("#### Stage 3: Investigation")
+            if "InvestigationData" in dev and dev["InvestigationData"].get("SelectedRootCause"):
+                st.success(f"Root Cause Confirmed: {dev['InvestigationData']['SelectedRootCause']}")
+                if st.button("Proceed to Documentation", type="primary", use_container_width=True):
+                    dev['WorkflowStep'] = 4
+                    st.rerun()
+            else:
+                st.info("Please use the AI Assistant on the right to finalize the Investigation.")
+
+        elif actual_step == 4:
+            st.markdown("#### Stage 4: Documentation")
+            st.markdown(render_document_preview_html(dev, st.session_state.get(f"edit_capa_{dev_id}", {})), unsafe_allow_html=True)
+            
+            st.markdown("<br>", unsafe_allow_html=True)
+            if st.button("✍️ Finalize & Sign Deviation", type="primary", use_container_width=True):
+                # Generate actual DOCX
+                doc_path = generate_deviation_docx(dev, st.session_state.get(f"edit_capa_{dev_id}", {}))
+                dev["LastDocPath"] = doc_path
+                dev["Status"] = "Completed"
+                dev['WorkflowStep'] = 5
+                st.success("Deviation Finalized. Record generated.")
+                st.rerun()
+                
         elif actual_step == 5:
-             st.button("Finished", use_container_width=True, disabled=True)
+            st.markdown("#### Stage 5: Implementation (Completed)")
+            st.success("This investigation is finalized and logged in the Archive.")
+            if "LastDocPath" in dev:
+                with open(dev["LastDocPath"], "rb") as f:
+                    st.download_button(
+                        "💾 Download Official Record (DOCX)",
+                        data=f,
+                        file_name=os.path.basename(dev["LastDocPath"]),
+                        use_container_width=True
+                    )
+
+    with col_side:
+        st.markdown("### 💬 AI Assistant")
+        
+        # Initialize phase-based state for this deviation
+        if "chat_phases" not in st.session_state:
+            st.session_state.chat_phases = {}
+        if dev_id not in st.session_state.chat_phases:
+            st.session_state.chat_phases[dev_id] = "initial"
+            
+        phase = st.session_state.chat_phases[dev_id]
+        
+        chat_container = st.container(height=450)
+        with chat_container:
+            for msg in st.session_state.chat_history[dev_id]:
+                if msg["role"] == "assistant":
+                    phase_label = "System Orchestrator"
+                    if phase == "rca_selection": phase_label = "RCA Analysis Phase"
+                    elif phase == "capa_edit": phase_label = "CAPA Formulation Phase"
+                    elif phase == "approved": phase_label = "Finalization Phase"
+                    
+                    st.markdown(f"""
+                        <div class="chat-phase-indicator">🤖 {phase_label}</div>
+                        <div class="chat-bubble-ai">{msg['content']}</div>
+                    """, unsafe_allow_html=True)
+                else:
+                    with st.chat_message("user"):
+                        st.markdown(msg["content"])
+            
+            # Interactive elements INSIDE chat container
+            if phase == "rca_selection":
+                causes = get_possible_root_causes(dev)
+                st.markdown("<p style='font-size: 0.75rem; font-weight: 700; color: var(--text-muted); margin-top: 15px; text-transform: uppercase; letter-spacing: 0.05rem;'>Select Root Cause Intervention:</p>", unsafe_allow_html=True)
+                for c in causes:
+                    btn_label = f"🎯 {c['cause']} ({int(c['confidence']*100)}% Match)"
+                    if st.button(btn_label, key=f"rca_btn_{dev_id}_{c['cause']}", help=c['citation'], use_container_width=True):
+                        chosen_cause = c
+                        st.session_state[f"temp_rca_{dev_id}"] = chosen_cause
+                        
+                        # Pre-populate CAPA data from Reference SCENARIOS (app_v1 style)
+                        ref_scenario = next((s for s in SCENARIOS if s["root_cause"] == chosen_cause["cause"]), SCENARIOS[0])
+                        
+                        st.session_state[f"edit_capa_{dev_id}"] = {
+                            "Impact": ref_scenario.get("impact", dev.get('ReportingData', {}).get('Impact', "Potential risk to product quality.")),
+                            "Immediate": ", ".join(ref_scenario.get("immediate_action", ["Batch Hold", "QA Notified"])),
+                            "Corrective": ref_scenario.get("root_cause", "Investigation pending."),
+                            "Preventive": f"Update PM schedule for {dev['Equipment']} and retrain staff on {ref_scenario['process_step']}.",
+                            "RiskAssessment": f"Risk to consumer safety remains low due to downstream {dev.get('Equipment')} validation. Internal batch impact potential: Medium.",
+                            "EffectivenessCriteria": f"Zero recurrence of {chosen_cause['cause']} in next 5 batches. Validation results within ±2% of spec.",
+                            "MonitoringPlan": f"Increased sampling frequency at {dev.get('CPP', 'N/A').split(':')[0]} for 48 hours post-corrective action.",
+                            "Owner": st.session_state.get("user_role", "QA Investigator"),
+                            "Date": time.strftime("%Y-%m-%d"),
+                            "Approver": "Quality Lead",
+                            "DetailedDescription": dev.get('ReportingData', {}).get('Nature', "Observed OOS event during production.")
+                        }
+                        
+                        # Corrective action specifics based on app_v1 reference patterns
+                        if "calibration" in chosen_cause["cause"].lower():
+                            st.session_state[f"edit_capa_{dev_id}"]["Corrective"] = "Re-calibrate instrument against NIST standards."
+                        elif "valve" in chosen_cause["cause"].lower():
+                            st.session_state[f"edit_capa_{dev_id}"]["Corrective"] = "Replace faulty valve assembly and pressure test."
+                        elif "sensor" in chosen_cause["cause"].lower():
+                            st.session_state[f"edit_capa_{dev_id}"]["Corrective"] = "Replace sensor and perform 5-point verification."
+                        
+                        st.session_state.chat_phases[dev_id] = "capa_edit"
+                        st.session_state.chat_history[dev_id].append({"role": "assistant", "content": "RCA Confirmed. I've generated a draft mitigation plan. Please review and edit the details as needed."})
+                        st.rerun()
+
+            elif phase == "capa_edit":
+                # Show CAPA details directly in chat-like format (non-editable initially)
+                edit_data = st.session_state[f"edit_capa_{dev_id}"]
+                st.markdown(f"""
+                    <div class='card' style='background: rgba(37, 99, 235, 0.05); border-left: 4px solid var(--primary);'>
+                        <div style='display: flex; align-items: center; gap: 8px; margin-bottom: 12px;'>
+                            <span style='font-size: 1.2rem;'>📝</span>
+                            <p style='font-size: 0.9rem; margin: 0; font-weight: 800; font-family: "Outfit", sans-serif;'>DRAFT CAPA & DOCUMENTATION</p>
+                        </div>
+                        <div style='font-size: 0.85rem; color: #1e293b; font-weight: 500;'>
+                            <p style='margin: 8px 0;'><b>IMPACT:</b> {edit_data['Impact']}</p>
+                            <p style='margin: 8px 0;'><b>IMMEDIATE:</b> {edit_data['Immediate']}</p>
+                            <p style='margin: 8px 0;'><b>CORRECTIVE:</b> {edit_data['Corrective']}</p>
+                            <p style='margin: 8px 0;'><b>PREVENTIVE:</b> {edit_data['Preventive']}</p>
+                        </div>
+                        <hr style='margin: 15px 0; border: none; border-top: 1px solid rgba(255,255,255,0.1);'>
+                        <p style='font-size: 0.7rem; color: var(--primary); font-weight: 800; text-transform: uppercase;'>🤖 AI DOCUMENTATION EXTENSION</p>
+                        <div style='font-size: 0.75rem; color: #475569; font-weight: 500;'>
+                            <p style='margin: 4px 0;'>• <b>RISK:</b> {edit_data.get('RiskAssessment', 'N/A')}</p>
+                            <p style='margin: 4px 0;'>• <b>EFFECTIVENESS:</b> {edit_data.get('EffectivenessCriteria', 'N/A')}</p>
+                            <p style='margin: 4px 0;'>• <b>MONITORING:</b> {edit_data.get('MonitoringPlan', 'N/A')}</p>
+                        </div>
+                    </div>
+                """, unsafe_allow_html=True)
+                
+                if st.button("✅ Approve & Log to QMS", key=f"approve_btn_{dev_id}", use_container_width=True, type="primary"):
+                    # Save finalized data back to deviation
+                    dev["InvestigationData"] = {
+                        "SelectedRootCause": st.session_state[f"temp_rca_{dev_id}"]["cause"],
+                        "Impact": edit_data["Impact"],
+                        "ImmediateActions": edit_data["Immediate"],
+                        "CorrectiveAction": edit_data["Corrective"],
+                        "PreventiveAction": edit_data["Preventive"],
+                        "RiskAssessment": edit_data.get("RiskAssessment"),
+                        "EffectivenessCriteria": edit_data.get("EffectivenessCriteria"),
+                        "MonitoringPlan": edit_data.get("MonitoringPlan")
+                    }
+                    st.session_state.chat_phases[dev_id] = "approved"
+                    st.session_state.chat_history[dev_id].append({"role": "assistant", "content": f"### ✅ Deviation Approved\n\n**QMS ID:** QMS-DEV-{dev['Batch ID']}\n**Status:** Logged & Registered\n\nThe deviation report for Batch {dev['Batch ID']} has been finalized with your edits. You can now proceed to documentation signing."})
+                    st.rerun()
+            
+            elif phase == "approved":
+                st.success("Workflow Complete: Deviation Logged in QMS")
+                if st.button("Reset Chat Workflow", key=f"reset_btn_{dev_id}", use_container_width=True):
+                    st.session_state.chat_phases[dev_id] = "initial"
+                    st.rerun()
+
+        # State-driven interactive area (below chat history - reduced for purely flow control)
+        st.markdown("---")
+        
+        if phase == "initial":
+            if st.button("🚀 Start Root Cause Analysis", use_container_width=True, type="primary"):
+                st.session_state.chat_phases[dev_id] = "rca_selection"
+                st.session_state.chat_history[dev_id].append({"role": "assistant", "content": "I've analyzed the batch telemetry. Please select the most likely root cause from my findings below:"})
+                st.rerun()
+
+        # Optional arbitrary chat input (still active but phase logic takes priority for flow)
+        if prompt := st.chat_input("Ask about RCA, CAPA or SOPs..."):
+            st.session_state.chat_history[dev_id].append({"role": "user", "content": prompt})
+            
+            # Logic to handle conversational updates to CAPA
+            if phase == "capa_edit":
+                lower_p = prompt.lower()
+                updated = False
+                current_capa = st.session_state[f"edit_capa_{dev_id}"]
+                
+                # Check for keywords and simple extraction
+                for field in ["corrective", "preventive", "impact", "immediate"]:
+                    if field in lower_p:
+                        for trigger in [" to ", " is ", " should be "]:
+                            if trigger in lower_p:
+                                # Update Title-cased key
+                                key = field.capitalize()
+                                current_capa[key] = prompt.split(trigger, 1)[1].strip()
+                                updated = True
+                
+                if updated:
+                    st.session_state.chat_history[dev_id].append({"role": "assistant", "content": "Understood. I have updated the CAPA plan with your changes. Please review the updated card above."})
+                else:
+                    st.session_state.chat_history[dev_id].append({"role": "assistant", "content": f"I'm listening. You can say 'Change {field} to [New Action]' to update the plan."})
+            else:
+                st.session_state.chat_history[dev_id].append({"role": "assistant", "content": "I'm listening. Note: Please use the structured workflow above to finalize the deviation record."})
+            st.rerun()
+
+    if st.button("Close Control Center", use_container_width=True):
+        st.session_state.current_view_dev = None
+        st.rerun()
 
 def deviation_management_screen():
+    """Renders the primary Deviation Management interface with workflow tracking."""
     st.markdown("""
         <div class='fade-in' style='margin-bottom: 30px;'>
-            <h1 style='margin: 0; font-size: 2.5rem; background: linear-gradient(90deg, #1e293b, #475569); -webkit-background-clip: text; -webkit-text-fill-color: transparent;'>Deviation Management</h1>
+            <h1 style='margin: 0; font-size: 2.8rem; background: linear-gradient(90deg, #1e293b, #475569); -webkit-background-clip: text; -webkit-text-fill-color: transparent;'>Deviation Management</h1>
             <p style='color: var(--text-muted); font-size: 1.1rem;'>Closed-loop quality workflow engine</p>
         </div>
     """, unsafe_allow_html=True)
     
-    st.markdown('<p class="workflow-msg">Integrated workflow spanning identification through final implementation.</p>', unsafe_allow_html=True)
+    # Premium Workflow Overview
+    with st.container():
+        st.markdown("<div style='margin-bottom: 40px;'>", unsafe_allow_html=True)
+        render_stepper(current_step=1)
+        st.markdown("</div>", unsafe_allow_html=True)
 
-    # Simplified, cleaner workflow display since we use the Stepper inside the modal
-    st.markdown("<div style='margin-bottom: 40px;'>", unsafe_allow_html=True)
-    render_stepper(current_step=1)
-    st.markdown("</div>", unsafe_allow_html=True)
-
-    # NEW: Acknowledged Deviations Table
+    # Acknowledged Deviations Log
     st.markdown("---")
     st.subheader("📋 Acknowledged Deviations Log")
     
@@ -1510,18 +1465,9 @@ def deviation_management_screen():
             color: #1e293b !important;
             vertical-align: middle !important;
         }
-        .badge-oos-neon {
-            background: #fee2e2;
-            color: #ef4444;
-            padding: 4px 10px;
-            border-radius: 6px;
-            font-weight: 700;
-            font-size: 0.7rem;
-            border: 1px solid #fecaca;
-        }
         </style>""", unsafe_allow_html=True)
         
-        # Updated Column Widths for Unified Action
+        # Table Columns
         cols = st.columns([1, 1.2, 0.5, 0.7, 0.8, 1, 1, 1, 1, 1.5])
         headers = ["Batch ID", "Event", "Time", "CPP", "Operator", "Equipment", "Type", "Status", "Severity", "Action"]
         for col, header in zip(cols, headers):
@@ -1539,7 +1485,7 @@ def deviation_management_screen():
                 row_cols[3].write(dev['CPP'])
                 row_cols[4].write(dev['Operator'])
                 row_cols[5].write(dev['Equipment'])
-                row_cols[6].markdown(f'<span class="badge-oos">{dev.get("Deviation Type", "N/A")}</span>', unsafe_allow_html=True)
+                row_cols[6].markdown(f'<span class="badge-premium" style="background: rgba(37, 99, 235, 0.1); color: var(--primary); font-size: 0.65rem;">{dev.get("Deviation Type", "N/A")}</span>', unsafe_allow_html=True)
                 
                 status = dev.get("Status", "To-do")
                 stat_color = "orange" if status == "To-do" else "blue" if status == "In-progress" else "green"
@@ -1571,7 +1517,6 @@ def deviation_management_screen():
         st.caption("View previously acknowledged and documented deviations.")
 
         # Historical Records Table
-        # Filter for deviations that have been acknowledged and have a LastDocPath
         historical_deviations = [
             s for s in st.session_state.acknowledged_deviations
             if s.get("Status") == "Completed" and "LastDocPath" in s
@@ -1580,180 +1525,440 @@ def deviation_management_screen():
         if not historical_deviations:
             st.info("No historical records available yet.")
         else:
-            # Table header for historical records
             c1, c2, c3, c4 = st.columns([1, 1, 1, 2])
-            with c1:
-                st.write("**Deviation ID**")
-            with c2:
-                st.write("**Severity**")
-            with c3:
-                st.write("**Status**")
-            with c4:
-                st.write("**Actions**")
+            with c1: st.write("**ID**")
+            with c2: st.write("**Severity**")
+            with c3: st.write("**Status**")
+            with c4: st.write("**Actions**")
             st.markdown("---")
 
             for i, s in enumerate(historical_deviations):
                 c1, c2, c3, c4 = st.columns([1, 1, 1, 2])
-                with c1:
-                    st.write(f"**ID:** {s['Deviation ID']}")
-                with c2:
-                    st.write(f"**Severity:** {s['Severity']}")
-                with c3:
-                    status_color = {"To-do": "orange", "In-progress": "blue", "Completed": "green"}.get(s.get("Status", "To-do"), "gray")
-                    st.write(f"**Status:** :{status_color}[{s.get('Status', 'To-do')}]")
+                with c1: st.write(f"**{s['Batch ID']}**")
+                with c2: st.write(s['Severity'])
+                with c3: st.write(f":green[{s.get('Status', 'Completed')}]")
                 with c4:
                     col_a, col_b = st.columns(2)
                     with col_a:
                         if st.button("Open Record", key=f"open_ack_{i}", use_container_width=True):
                             st.session_state.current_view_dev = s
-                            st.session_state.current_view_role = "Quality Investigator" # View historical as investigator
+                            st.session_state.current_view_role = "Quality Investigator"
                             st.rerun()
                     with col_b:
-                        if s.get("Status") == "Completed" and "LastDocPath" in s:
-                            doc_path = s["LastDocPath"]
-                            if os.path.exists(doc_path):
-                                with open(doc_path, "rb") as f:
-                                    st.download_button(
-                                        label="💾 Download",
-                                        data=f,
-                                        file_name=os.path.basename(doc_path),
-                                        key=f"dl_ack_{i}",
-                                        use_container_width=True
-                                    )
-                            else:
-                                st.button("💾 Download", disabled=True, key=f"dl_ack_{i}_disabled")
+                        doc_path = s["LastDocPath"]
+                        if os.path.exists(doc_path):
+                            with open(doc_path, "rb") as f:
+                                st.download_button("💾 Download", data=f, file_name=os.path.basename(doc_path), key=f"dl_ack_{i}", use_container_width=True)
                         else:
                             st.button("💾 Download", disabled=True, key=f"dl_ack_{i}_disabled")
 
-    # Persist Modal across reruns with Role context
-    if st.session_state.current_view_dev:
-        deviation_detail_modal(st.session_state.current_view_dev, role=st.session_state.current_view_role)
+def ai_hub_screen():
+    """High-end Agentic AI Command Center with advanced analytics."""
+    st.markdown("""
+        <div class='fade-in' style='margin-bottom: 40px;'>
+            <div style='display: flex; justify-content: space-between; align-items: flex-end;'>
+                <div>
+                    <h1 style='margin: 0; font-size: 3.2rem; line-height: 1;'>AI Command Center</h1>
+                    <p style='color: var(--text-muted); font-size: 1.1rem; margin-top: 10px;'>Orchestrating autonomous quality & compliance workflows.</p>
+                </div>
+                <div style='text-align: right;'>
+                    <div class='badge-premium' style='background: rgba(16, 185, 129, 0.1); border-color: rgba(16, 185, 129, 0.2); color: #10b981;'>
+                        ● SYSTEM HEALTH: OPTIMAL
+                    </div>
+                    <p style='font-size: 0.7rem; color: var(--text-muted); margin-top: 5px; font-weight: 600;'>LAST SYNC: JUST NOW</p>
+                </div>
+            </div>
+        </div>
+    """, unsafe_allow_html=True)
+
+    # Executive Metrics Row
+    m1, m2, m3, m4 = st.columns(4)
+    with m1:
+        st.markdown("""
+            <div class='card metric-container'>
+                <p class='metric-label'>Compliance Confidence</p>
+                <p class='metric-value'>98.4%</p>
+                <p style='font-size: 0.7rem; color: #10b981; margin: 0; font-weight: 700;'>↑ 2.1% (Safe)</p>
+            </div>
+        """, unsafe_allow_html=True)
+    with m2:
+        st.markdown("""
+            <div class='card metric-container'>
+                <p class='metric-label'>AI TAT Savings</p>
+                <p class='metric-value'>74.2h</p>
+                <p style='font-size: 0.7rem; color: var(--primary); margin: 0; font-weight: 700;'>Cumulative this week</p>
+            </div>
+        """, unsafe_allow_html=True)
+    with m3:
+        st.markdown("""
+            <div class='card metric-container'>
+                <p class='metric-label'>Active Agents</p>
+                <p class='metric-value'>12</p>
+                <p style='font-size: 0.7rem; color: var(--secondary); margin: 0; font-weight: 700;'>Orchestration Peak</p>
+            </div>
+        """, unsafe_allow_html=True)
+    with m4:
+        st.markdown("""
+            <div class='card metric-container'>
+                <p class='metric-label'>Risk Index</p>
+                <p class='metric-value'>Low</p>
+                <p style='font-size: 0.7rem; color: #94a3b8; margin: 0; font-weight: 700;'>Site Average</p>
+            </div>
+        """, unsafe_allow_html=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    # Main Hub Content
+    col_main, col_stats = st.columns([2.2, 1])
+
+    with col_main:
+        # Active Workflows
+        st.markdown("### 🚦 Intelligent Workflow Orchestrator")
+        active_deviations = [d for d in st.session_state.acknowledged_deviations if d.get("Status") != "Completed"]
+        
+        if not active_deviations:
+            st.markdown("""
+                <div class='card' style='text-align: center; padding: 60px !important; background: rgba(37, 99, 235, 0.02);'>
+                    <div style='font-size: 3rem; margin-bottom: 20px;'>✨</div>
+                    <h3 style='margin: 0;'>All Clear</h3>
+                    <p style='color: var(--text-muted);'>Agents are currently monitoring background telemetry. No active deviations found.</p>
+                </div>
+            """, unsafe_allow_html=True)
+        else:
+            for idx, dev in enumerate(active_deviations):
+                with st.container():
+                    st.markdown(f"""
+                        <div class='card' style='border-left: 5px solid var(--primary) !important;'>
+                            <div style='display: flex; justify-content: space-between; align-items: start;'>
+                                <div style='flex: 1;'>
+                                    <div style='display: flex; align-items: center; gap: 10px; margin-bottom: 8px;'>
+                                        <div class='badge-premium' style='background: rgba(37, 99, 235, 0.1); color: var(--primary);'>LIVE WORKFLOW</div>
+                                        <span style='font-family: "Outfit", sans-serif; font-weight: 800; font-size: 1.1rem;'>{dev['Batch ID']}</span>
+                                    </div>
+                                    <h4 style='margin: 0; background: none; -webkit-text-fill-color: initial; color: #fff !important;'>{dev['Event']}</h4>
+                                    <p style='font-size: 0.8rem; color: var(--text-muted); margin-top: 5px;'>
+                                        <b>EQUIPMENT:</b> {dev['Equipment']} &nbsp; | &nbsp; <b>IDENTIFIED:</b> {dev['Time']}
+                                    </p>
+                                </div>
+                                <div style='text-align: right;'>
+                                    <div class='badge-premium' style='background: rgba(235, 87, 87, 0.1); color: #EB5757; border-color: rgba(235, 87, 87, 0.2);'>
+                                        {dev.get('Severity', 'Critical')}
+                                    </div>
+                                    <p style='font-size: 0.7rem; color: var(--text-muted); margin-top: 10px; font-weight: 700;'>STAGE: {FLOW_ORDER[dev.get('WorkflowStep', 2)].upper()}</p>
+                                </div>
+                            </div>
+                        </div>
+                    """, unsafe_allow_html=True)
+                    if st.button("🎯 ORCHESTRATE INVESTIGATION", key=f"ai_orchestrate_{idx}", use_container_width=True, type="primary"):
+                        st.session_state.current_view_dev = dev
+                        st.session_state.current_view_role = "Quality Investigator"
+                        st.rerun()
+
+        # Archive Preview
+        st.markdown("<br>", unsafe_allow_html=True)
+        st.markdown("### 🗄️ Automated Records Archive")
+        historical_records = [d for d in st.session_state.acknowledged_deviations if d.get("Status") == "Completed"]
+        
+        if not historical_records:
+            st.caption("No historical records in current session.")
+        else:
+            grid_cols = st.columns(2)
+            for i, h_dev in enumerate(historical_records[:4]):
+                with grid_cols[i % 2]:
+                    st.markdown(f"""
+                        <div class='card' style='padding: 15px !important; border-bottom: 3px solid #10b981 !important;'>
+                            <div style='display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;'>
+                                <span style='font-family: "Outfit", sans-serif; font-weight: 800; font-size: 0.9rem;'>{h_dev['Batch ID']}</span>
+                                <div class='badge-premium' style='background: rgba(16, 185, 129, 0.1); color: #10b981; font-size: 0.55rem;'>DOCUMENTED</div>
+                            </div>
+                            <p style='font-size: 0.75rem; color: var(--text-muted); margin: 0;'>{h_dev['Event']}</p>
+                        </div>
+                    """, unsafe_allow_html=True)
+                    if st.button("View Archive", key=f"hist_btn_{i}", use_container_width=True):
+                        st.session_state.current_view_dev = h_dev
+                        st.session_state.current_view_role = "Quality Investigator"
+                        st.rerun()
+
+    with col_stats:
+        # Analytics Sidebar
+        st.markdown("### 📊 Agent Intelligence")
+        
+        # Trend Chart (Simulated)
+        import pandas as pd
+        chart_data = pd.DataFrame({
+            "Day": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+            "Manual TAT": [12, 14, 11, 15, 13, 16, 14],
+            "AI TAT": [4, 3, 5, 2, 4, 3, 2]
+        })
+        st.markdown("<p style='font-size: 0.75rem; color: var(--text-muted); font-weight: 700; margin-bottom: 5px;'>TAT TREND (AI VS MANUAL)</p>", unsafe_allow_html=True)
+        st.line_chart(chart_data.set_index("Day"), height=150, use_container_width=True)
+
+        st.markdown("""
+            <div class='card'>
+                <p style='font-size: 0.75rem; color: var(--text-muted); font-weight: 700;'>AGENTIC ACCURACY</p>
+                <div style='display: flex; align-items: baseline; gap: 8px;'>
+                    <h2 style='margin: 0; color: #10b981; background: none; -webkit-text-fill-color: #10b981;'>99.4%</h2>
+                    <span style='font-size: 0.7rem; color: #10b981; font-weight: 700;'>↑ 0.2%</span>
+                </div>
+                <div style='width: 100%; background: rgba(16, 185, 129, 0.1); height: 6px; border-radius: 3px; margin-top: 10px;'>
+                    <div style='width: 99%; background: #10b981; height: 100%; border-radius: 3px;'></div>
+                </div>
+                <p style='font-size: 0.65rem; color: var(--text-muted); margin-top: 8px;'>Based on 182 autonomous validations.</p>
+            </div>
+        """, unsafe_allow_html=True)
+
+        st.markdown("### 🧪 Lab Bandwidth")
+        for analyst in st.session_state.analysts_availability:
+            color = "#10b981" if analyst["bandwidth"] < 50 else "#f59e0b" if analyst["bandwidth"] < 80 else "#ef4444"
+            st.markdown(f"""
+                <div style='margin-bottom: 12px;'>
+                    <div style='display: flex; justify-content: space-between; font-size: 0.8rem;'>
+                        <span style='font-weight: 600; color: #e2e8f0;'>{analyst['name']}</span>
+                        <span style='font-weight: 800; color: {color};'>{analyst['bandwidth']}%</span>
+                    </div>
+                    <div style='width: 100%; background: rgba(255, 255, 255, 0.05); height: 4px; border-radius: 2px; margin-top: 4px;'>
+                        <div style='width: {analyst['bandwidth']}%; background: {color}; height: 100%; border-radius: 2px;'></div>
+                    </div>
+                </div>
+            """, unsafe_allow_html=True)
+
+# Historical Records Modal Refactor (Simplified for brevity in trace)
 
 
 def inject_premium_styles():
-    """Injects high-end LIMS/MES aesthetics using advanced CSS."""
+    """Injects high-end, GenAI-native aesthetics using Glassmorphism 2.0."""
     st.markdown("""
         <style>
         @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@500;600;700;800&display=swap');
 
         :root {
             --primary: #2563eb;
-            --primary-hover: #1d4ed8;
-            --surface: rgba(255, 255, 255, 0.85);
-            --bg-gradient: linear-gradient(135deg, #f8fafc 0%, #eff6ff 100%);
-            --text-main: #1e293b;
-            --text-muted: #64748b;
-            --glass-border: rgba(255, 255, 255, 0.3);
-            --glass-shadow: 0 8px 32px 0 rgba(31, 38, 135, 0.07);
+            --primary-glow: rgba(37, 99, 235, 0.4);
+            --secondary: #7c3aed;
+            --secondary-glow: rgba(124, 58, 237, 0.3);
+            --accent: #10b981;
+            --bg-dark: #0f172a;
+            --bg-gradient: radial-gradient(circle at 20% 0%, #1e293b 0%, #0f172a 100%);
+            --glass: rgba(255, 255, 255, 0.03);
+            --glass-border: rgba(255, 255, 255, 0.08);
+            --glass-strong: rgba(255, 255, 255, 0.05);
+            --text-main: #f8fafc;
+            --text-muted: #94a3b8;
+            --shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.3);
         }
 
-        /* App Background */
+        /* Full App Reset */
         .stApp {
             background: var(--bg-gradient);
             font-family: 'Inter', sans-serif;
+            color: var(--text-main);
         }
 
-        /* Headers */
+        /* Headers with Outfit font */
         h1, h2, h3, h4, h5, .stMarkdown h1, .stMarkdown h2, .stMarkdown h3 {
             font-family: 'Outfit', sans-serif !important;
             font-weight: 700 !important;
-            color: #0f172a !important;
-        }
-
-        /* Glassmorphism Cards */
-        .card, .mes-card, .lims-card, .qms-card {
-            background: var(--surface) !important;
-            backdrop-filter: blur(12px) !important;
-            -webkit-backdrop-filter: blur(12px) !important;
-            border: 1px solid var(--glass-border) !important;
-            border-radius: 16px !important;
-            padding: 24px !important;
-            box-shadow: var(--glass-shadow) !important;
-            margin-bottom: 24px !important;
-            transition: transform 0.2s ease, box-shadow 0.2s ease;
-        }
-        
-        .card:hover, .mes-card:hover, .lims-card:hover, .qms-card:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 12px 40px 0 rgba(31, 38, 135, 0.1) !important;
-        }
-
-        /* Sidebar Styling */
-        [data-testid="stSidebar"] {
-            background-color: #ffffff !important;
-            border-right: 1px solid #e2e8f0 !important;
-        }
-        
-        .logo-container {
-            padding: 20px 0;
-            text-align: center;
-            border-bottom: 1px solid #f1f5f9;
-            margin-bottom: 20px;
-        }
-        
-        .logo-text {
-            font-family: 'Outfit', sans-serif;
-            font-size: 2rem;
-            font-weight: 800;
-            background: linear-gradient(90deg, #2563eb, #3b82f6);
+            letter-spacing: -0.02em !important;
+            color: var(--text-main) !important;
+            background: linear-gradient(90deg, #fff, #94a3b8);
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
         }
 
-        /* Premium Buttons */
-        .stButton button {
-            border-radius: 10px !important;
+        /* Glassmorphism Cards & Expanders */
+        .card, div[data-testid="stExpander"], section[data-testid="stSidebar"] > div {
+            background: var(--glass) !important;
+            backdrop-filter: blur(16px) !important;
+            -webkit-backdrop-filter: blur(16px) !important;
+            border: 1px solid var(--glass-border) !important;
+            border-radius: 20px !important;
+            padding: 24px !important;
+            box-shadow: var(--shadow) !important;
+            transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1) !important;
+            margin-bottom: 24px !important;
+        }
+
+        .card:hover {
+            background: var(--glass-strong) !important;
+            border-color: rgba(255, 255, 255, 0.15) !important;
+            transform: translateY(-4px);
+            box-shadow: 0 12px 40px 0 rgba(0, 0, 0, 0.4) !important;
+        }
+
+        /* Metrics & Analytics Display */
+        .metric-card {
+            padding: 15px;
+            border-left: 4px solid var(--primary);
+            background: rgba(255, 255, 255, 0.02);
+            border-radius: 8px;
+        }
+        .metric-value {
+            font-size: 2.5rem;
+            font-weight: 800;
+            font-family: 'Outfit', sans-serif;
+            color: #fff;
+            margin: 0;
+            line-height: 1;
+        }
+        .metric-label {
+            font-size: 0.7rem;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.1rem;
+            font-weight: 700;
+            margin-bottom: 5px;
+        }
+
+        /* Sidebar Customization */
+        [data-testid="stSidebar"] {
+            background: rgba(15, 23, 42, 0.7) !important;
+            backdrop-filter: blur(20px) !important;
+            border-right: 1px solid var(--glass-border) !important;
+        }
+
+        .logo-text {
+            font-family: 'Outfit', sans-serif;
+            font-size: 2.2rem;
+            font-weight: 900;
+            letter-spacing: -2px;
+            background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            text-align: center;
+            width: 100%;
+        }
+
+        /* Premium Interactive Elements */
+        .stButton>button {
+            border-radius: 12px !important;
             font-weight: 600 !important;
-            padding: 0.6rem 1.2rem !important;
-            transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1) !important;
-            border: none !important;
+            letter-spacing: 0.02em !important;
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1) !important;
+            border: 1px solid var(--glass-border) !important;
+            background: rgba(255, 255, 255, 0.03) !important;
+            color: #f8fafc !important;
+            padding: 0.75rem 1.5rem !important;
         }
-        
-        .stButton button[kind="primary"] {
-            background: linear-gradient(90deg, #2563eb, #3b82f6) !important;
-            color: white !important;
-            box-shadow: 0 4px 12px rgba(37, 99, 235, 0.2) !important;
-        }
-        
-        .stButton button[kind="primary"]:hover {
-            box-shadow: 0 6px 16px rgba(37, 99, 235, 0.3) !important;
+
+        .stButton>button:hover {
+            background: var(--primary) !important;
+            border-color: var(--primary) !important;
+            box-shadow: 0 0 20px var(--primary-glow) !important;
             transform: scale(1.02);
         }
 
-        /* Animations */
-        @keyframes fadeIn {
-            from { opacity: 0; transform: translateY(10px); }
-            to { opacity: 1; transform: translateY(0); }
-        }
-        
-        @keyframes pulse {
-            0% { transform: scale(1); opacity: 1; }
-            50% { transform: scale(1.05); opacity: 0.8; }
-            100% { transform: scale(1); opacity: 1; }
+        .stButton>button[kind="primary"] {
+            background: linear-gradient(135deg, var(--primary), var(--secondary)) !important;
+            border: none !important;
         }
 
-        .fade-in {
-            animation: fadeIn 0.5s ease-out forwards;
+        /* Chat UI Reconstruction */
+        .chat-bubble-ai {
+            background: rgba(37, 99, 235, 0.08) !important;
+            backdrop-filter: blur(8px) !important;
+            border: 1px solid rgba(37, 99, 235, 0.2) !important;
+            border-radius: 16px 16px 16px 4px !important;
+            padding: 18px !important;
+            color: #1e293b !important;
+            font-size: 0.95rem !important;
+            line-height: 1.6 !important;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.1) !important;
+            font-weight: 500 !important;
         }
 
-        /* Custom Badges */
-        .premium-badge {
-            padding: 6px 12px;
-            border-radius: 20px;
-            font-size: 0.75rem;
-            font-weight: 600;
-            letter-spacing: 0.025em;
-            display: inline-flex;
+        .chat-phase-indicator {
+            font-size: 0.65rem;
+            text-transform: uppercase;
+            letter-spacing: 0.15rem;
+            color: var(--primary);
+            font-weight: 800;
+            margin-bottom: 12px;
+            display: flex;
             align-items: center;
-            gap: 6px;
+            gap: 8px;
+            opacity: 0.8;
         }
 
-        /* Workflow Graphics */
-        .workflow-msg {
-            color: var(--text-muted);
-            font-size: 1rem;
-            margin-bottom: 24px;
+        /* Pulse & Shimmer Effects */
+        @keyframes pulse-glow {
+            0% { box-shadow: 0 0 0 0 var(--primary-glow); }
+            70% { box-shadow: 0 0 0 10px rgba(37, 99, 235, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0); }
         }
+        .active-agent {
+            animation: pulse-glow 2s infinite;
+        }
+
+        /* Custom Scrollbar */
+        ::-webkit-scrollbar { width: 5px; height: 5px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: var(--glass-border); border-radius: 10px; }
+        ::-webkit-scrollbar-thumb:hover { background: var(--primary); }
+
+        /* Stepper Component */
+        .stepper-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 20px 0;
+            position: relative;
+        }
+        .stepper-connector {
+            flex: 1;
+            height: 2px;
+            background: var(--glass-border);
+            margin: 0 15px;
+            position: relative;
+            top: -12px;
+        }
+        .stepper-connector-active {
+            height: 100%;
+            background: var(--primary);
+            box-shadow: 0 0 10px var(--primary-glow);
+            transition: width 1s ease;
+        }
+        .stepper-node {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            width: 100px;
+            z-index: 2;
+        }
+        .stepper-icon {
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            background: var(--bg-dark);
+            border: 2px solid var(--glass-border);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 800;
+            font-size: 0.8rem;
+            color: var(--text-muted);
+            transition: all 0.3s ease;
+        }
+        .stepper-node.active .stepper-icon {
+            border-color: var(--primary);
+            color: var(--primary);
+            box-shadow: 0 0 15px var(--primary-glow);
+            transform: scale(1.2);
+        }
+        .stepper-node.completed .stepper-icon {
+            background: var(--primary);
+            border-color: var(--primary);
+            color: white;
+        }
+        .stepper-text {
+            margin-top: 8px;
+            font-size: 0.6rem;
+            font-weight: 700;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 0.05rem;
+        }
+        .stepper-node.active .stepper-text { color: var(--text-main); }
+        .stepper-node.completed .stepper-text { color: var(--primary); }
         </style>
     """, unsafe_allow_html=True)
 
@@ -1767,9 +1972,17 @@ def main():
     init_state()
     inject_premium_styles()
 
-    # Stylized Logo & Role Switcher in Sidebar
-    st.sidebar.markdown('<div class="logo-container"><div class="logo-text">DevMgt</div><div style="font-size: 0.7rem; color: #64748b; font-weight: 600; letter-spacing: 2px;">ADVANCED QMS</div></div>', unsafe_allow_html=True)
-    
+    # Top-level modal trigger
+    if st.session_state.get("current_view_dev"):
+        deviation_detail_modal(st.session_state.current_view_dev, st.session_state.current_view_role or "QA Lead")
+
+    # Standalone AI Hub Section
+    is_ai_hub = st.session_state.get("screen") == "AI Hub"
+    if st.sidebar.button("✨ AGENTIC AI HUB", use_container_width=True, type="primary" if is_ai_hub else "secondary"):
+        st.session_state.screen = "AI Hub"
+        st.rerun()
+
+    st.sidebar.markdown("---")
     st.sidebar.markdown("### 👤 User Persona")
     roles = ["Production Operator", "Laboratory Analyst", "QA Lead", "Quality Investigator"]
     selected_role = st.sidebar.selectbox("Active Role", roles, index=roles.index(st.session_state.role), label_visibility="collapsed")
@@ -1784,7 +1997,7 @@ def main():
             st.session_state.pop("screen", None)
         st.rerun()
 
-    # RBAC Access Matrix
+    # RBAC Access Matrix (Legacy Systems)
     role_access = {
         "Production Operator": ["MES"],
         "Laboratory Analyst": ["LIMS"],
@@ -1792,13 +2005,25 @@ def main():
         "Quality Investigator": ["QMS", "Deviation Management"]
     }
     
+    st.sidebar.markdown("### 🔗 System Connectors")
     available_screens = role_access.get(st.session_state.role, ["MES"])
     
     # Screen Selection Logic
     if st.session_state.get("screen_override"):
         st.session_state["screen"] = st.session_state.pop("screen_override")
         
-    screen = st.sidebar.radio("Navigation", available_screens, key="screen", label_visibility="collapsed")
+    # If the current screen is AI Hub, we don't show the radio selection as "active" in the same way
+    radio_index = 0
+    if st.session_state.get("screen") in available_screens:
+        radio_index = available_screens.index(st.session_state.screen)
+        
+    screen_selection = st.sidebar.radio("Legacy Navigation", available_screens, index=radio_index, label_visibility="collapsed")
+
+    # Routing Logic
+    if not is_ai_hub:
+        st.session_state.screen = screen_selection
+    
+    screen = st.session_state.screen
 
     if screen == "MES":
         mes_panel(visible=True)
@@ -1868,6 +2093,8 @@ def main():
         qms_dashboard()
     elif screen == "Deviation Management":
         deviation_management_screen()
+    elif screen == "AI Hub":
+        ai_hub_screen()
 
 if __name__ == "__main__":
     main()
